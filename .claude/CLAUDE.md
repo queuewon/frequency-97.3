@@ -1,6 +1,45 @@
-# 클로드 코드 지침
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 클로드 코드 지침
 
 - 답변과 설명은 한국어로. 코드·커밋 메시지·식별자는 영어.
 - 큰 변경 전에는 계획을 먼저 보여주고, 범위를 넘는 리팩터링은 하지 마.
 - 테스트 없이 "완료"라고 하지 마. 돌린 명령과 결과를 같이 보여줘.
-- 비밀값(.env, 토큰)은 읽거나 출력하지 마.
+- 비밀값(.env, 토큰)은 읽거나 출력하지 마. 환경변수 키는 `.env.example`을 참고.
+
+## 명령어
+
+루트에서 실행 (pnpm 12, 패키지는 `--filter`로 지정):
+
+```bash
+pnpm install
+pnpm infra:up            # docker compose: redis(6379), mongo(27017)
+pnpm infra:down
+pnpm build               # 전 패키지 빌드 (contracts → server/client)
+pnpm typecheck           # 전 패키지 tsc --noEmit
+pnpm lint                # eslint . (루트 eslint.config.mjs 하나로 전체 검사)
+pnpm lint:fix
+pnpm format              # prettier --write . (format:check는 검사만)
+pnpm exec eslint apps/server/src/main.ts # 파일 단위 린트
+pnpm dev                 # apps/*만 병렬 실행 (server: nest --watch, client: vite :5173)
+pnpm --filter @frequency/contracts dev   # contracts 수정 사항을 dist에 계속 반영
+pnpm --filter @frequency/server <script> # 특정 패키지 스크립트만 실행
+```
+
+아직 테스트 러너는 없다. 검증은 `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`로 한다. 테스트 러너를 추가하면 이 섹션을 갱신할 것.
+
+ESLint는 typescript-eslint의 `recommendedTypeChecked`를 `projectService`로 돌린다. 그래서 각 패키지 tsconfig의 `include`에 들어 있지 않은 TS 파일은 파싱 에러가 난다. 새 설정 파일(`*.config.ts` 등)을 만들면 해당 tsconfig `include`에 추가할 것. 포맷 규칙은 Prettier가 맡고 ESLint 쪽 포맷 규칙은 `eslint-config-prettier`로 꺼져 있다.
+
+## 구조
+
+- `packages/contracts` (`@frequency/contracts`): server와 client가 공유하는 타입·상수. `type: module`인 ESM 패키지이며, `exports`가 소스가 아니라 **`dist`를 가리킨다**. 그래서 server나 client가 이 패키지를 보려면 먼저 빌드해야 한다 (`pnpm build`, 또는 contracts를 `dev`로 watch).
+- `apps/server` (`@frequency/server`): NestJS 11, CommonJS 출력 (`module: nodenext`). ESM인 contracts는 Node의 `require(esm)`으로 로드된다. 진입점은 `src/main.ts`이고 `PORT` 기본값은 3000이다. Mongo/Redis 연결 코드는 아직 없다.
+- `apps/client` (`@frequency/client`): Vite + TS 바닐라 구성, 프레임워크 없음.
+- 공통 TS 설정은 `tsconfig.base.json`이고, 각 패키지가 이를 `extends`해서 module 방식을 따로 정한다.
+
+## 버전 제약
+
+- TypeScript는 루트 devDependency에서 `^6`으로 고정했다. TS 7.0에는 Nest CLI가 쓰는 컴파일러 API가 없어서 `nest build`가 실패한다. TS 7.1 이상과 Nest CLI 지원을 확인하기 전에는 올리지 말 것.
+- TS6에서는 `baseUrl`이 deprecated 에러로 처리된다. tsconfig에는 `rootDir`을 명시하고, Node 타입이 필요하면 `types: ["node"]`를 넣는다.
