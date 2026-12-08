@@ -1,0 +1,24 @@
+// Socket.IO event maps: pass as generics to Server/Socket on both sides,
+// e.g. Server<ClientToServerEvents, ServerToClientEvents> and Socket<ServerToClientEvents, ClientToServerEvents>.
+import {
+  RadioEvent,
+  type RadioListenersPayload,
+  type RadioTuneAck,
+  type RadioTunePayload,
+} from './radio.js';
+import {
+  StoryEvent,
+  type StorySubmitAck,
+  type StorySubmitPayload,
+  type StorySubmittedPayload,
+} from './story.js';
+
+export interface ClientToServerEvents {
+  [RadioEvent.Tune]: (payload: RadioTunePayload, ack: (res: RadioTuneAck) => void) => void;
+  [StoryEvent.Submit]: (payload: StorySubmitPayload, ack: (res: StorySubmitAck) => void) => void;
+}
+
+export interface ServerToClientEvents {
+  [RadioEvent.Listeners]: (payload: RadioListenersPayload) => void;
+  [StoryEvent.Submitted]: (payload: StorySubmittedPayload) => void;
+}
