@@ -26,9 +26,13 @@ pnpm exec eslint apps/server/src/main.ts # 파일 단위 린트
 pnpm dev                 # apps/*만 병렬 실행 (server: nest --watch, client: vite :5173)
 pnpm --filter @frequency/contracts dev   # contracts 수정 사항을 dist에 계속 반영
 pnpm --filter @frequency/server <script> # 특정 패키지 스크립트만 실행
+pnpm test                # test 스크립트가 있는 전 패키지 테스트 (현재 server만)
+pnpm --filter @frequency/server test radio   # 경로 패턴으로 일부만 (`--` 없이 인자 전달)
 ```
 
-아직 테스트 러너는 없다. 검증은 `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check`로 한다. 테스트 러너를 추가하면 이 섹션을 갱신할 것.
+검증은 `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm format:check`로 한다.
+
+테스트는 server에만 있다: Jest 30 + `@swc/jest`, 설정은 `apps/server/package.json`의 `jest` 블록, 파일은 `src/**/*.spec.ts`. NestJS 12 패키지가 ESM 전용이라 Jest를 `node --experimental-vm-modules`로 띄운다(test 스크립트에 들어 있음, `jest`를 직접 실행하면 ESM 로드 에러). `@frequency/contracts`는 `moduleNameMapper`로 **src**를 직접 보므로 테스트에는 contracts 빌드가 필요 없다. Redis 클라이언트(`src/infra/redis`, `REDIS_CLIENT`)는 `lazyConnect`라 명령을 보내기 전에는 연결하지 않는다. 그래서 DB 없이 모듈을 compile하는 테스트가 돈다.
 
 ESLint는 typescript-eslint의 `recommendedTypeChecked`를 `projectService`로 돌린다. 그래서 각 패키지 tsconfig의 `include`에 들어 있지 않은 TS 파일은 파싱 에러가 난다. 새 설정 파일(`*.config.ts` 등)을 만들면 해당 tsconfig `include`에 추가할 것. 포맷 규칙은 Prettier가 맡고 ESLint 쪽 포맷 규칙은 `eslint-config-prettier`로 꺼져 있다.
 

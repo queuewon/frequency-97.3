@@ -6,6 +6,7 @@
     "dev": "pnpm -r --parallel --filter \"./apps/*\" dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down",
     "lint": "eslint .",
