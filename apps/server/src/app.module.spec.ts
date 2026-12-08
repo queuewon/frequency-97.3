@@ -1,0 +1,30 @@
+import { Test, type TestingModule } from '@nestjs/testing';
+import type { Redis } from 'ioredis';
+import { AppModule } from './app.module';
+import { AppGateway } from './gateway/app.gateway';
+import { REDIS_CLIENT } from './infra/redis';
+import { RadioService } from './radio';
+import { StoryService } from './story';
+
+describe('AppModule', () => {
+  let moduleRef: TestingModule;
+
+  beforeAll(async () => {
+    moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  });
+
+  afterAll(async () => {
+    await moduleRef.close();
+  });
+
+  it('wires radio, story and gateway providers', () => {
+    expect(moduleRef.get(RadioService)).toBeInstanceOf(RadioService);
+    expect(moduleRef.get(StoryService)).toBeInstanceOf(StoryService);
+    expect(moduleRef.get(AppGateway)).toBeInstanceOf(AppGateway);
+  });
+
+  it('does not open a Redis connection (lazyConnect)', () => {
+    const redis = moduleRef.get<Redis>(REDIS_CLIENT);
+    expect(redis.status).toBe('wait');
+  });
+});
