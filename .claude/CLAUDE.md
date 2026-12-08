@@ -35,9 +35,29 @@ ESLint는 typescript-eslint의 `recommendedTypeChecked`를 `projectService`로 �
 ## 구조
 
 - `packages/contracts` (`@frequency/contracts`): server와 client가 공유하는 타입·상수. `type: module`인 ESM 패키지이며, `exports`가 소스가 아니라 **`dist`를 가리킨다**. 그래서 server나 client가 이 패키지를 보려면 먼저 빌드해야 한다 (`pnpm build`, 또는 contracts를 `dev`로 watch).
-- `apps/server` (`@frequency/server`): NestJS 11, CommonJS 출력 (`module: nodenext`). ESM인 contracts는 Node의 `require(esm)`으로 로드된다. 진입점은 `src/main.ts`이고 `PORT` 기본값은 3000이다. Mongo/Redis 연결 코드는 아직 없다.
+- `apps/server` (`@frequency/server`): NestJS 12, CommonJS 출력 (`module: nodenext`). ESM인 contracts는 Node의 `require(esm)`으로 로드된다. 진입점은 `src/main.ts`이고 `PORT` 기본값은 3000이다. Mongo/Redis 연결 코드는 아직 없다.
 - `apps/client` (`@frequency/client`): Vite + TS 바닐라 구성, 프레임워크 없음.
 - 공통 TS 설정은 `tsconfig.base.json`이고, 각 패키지가 이를 `extends`해서 module 방식을 따로 정한다.
+
+## 범위 (현재 단계: MVP)
+
+- 지금은 핵심 4기능 MVP 단계. 나중에 실제 유저용으로 확장할 계획이지만, 현 단계에서는 아래 범위 밖 기능을 만들지 말고 제안만 할 것.
+- 확장을 고려해 설계는 열어 두되(모듈 분리, 계약 우선), 구현은 MVP 범위만.
+- 만드는 것: 주파수 접속/변경, 사연 제출→대기열→송출, 주파수 기반 이상 현상, 관리자 화면.
+- 만들지 않는 것: 채팅, 추리 시스템, 세계관 DB.
+- Kafka, gRPC는 아직 도입하지 않는다. 필요해 보이면 이유를 적어 제안만 한다.
+
+## 아키텍처 규칙
+
+- 서버 모듈: radio(주파수/방송), story(사연/대기열), event(이상 현상), admin(모니터링), gateway(WebSocket).
+- 모듈 간 계약은 packages/contracts에만 정의한다(DTO, WS 이벤트 이름·페이로드). 다른 모듈 내부 파일을 직접 import하지 않는다.
+- WS 이벤트 이름은 domain:action 형식(radio:tune, story:submitted, event:anomaly).
+- 상태의 진실은 서버. 이상 현상 발생 판정은 반드시 서버에서 한다.
+- 휘발성 상태(접속, 주파수별 세션, 락)는 Redis, 영속 데이터(사연, 이력)는 MongoDB.
+- 도메인 로직은 순수 함수로, IO는 NestJS 서비스에 둔다.
+- 사연 제출은 clientRequestId로 멱등 처리.
+- 클라이언트는 store(WS·상태)와 renderer(화면)를 분리한다. renderer는 소켓을 직접 다루지 않는다.
+
 
 ## 버전 제약
 
