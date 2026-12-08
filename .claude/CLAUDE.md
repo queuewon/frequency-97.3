@@ -49,7 +49,7 @@ ESLint는 typescript-eslint의 `recommendedTypeChecked`를 `projectService`로 �
 
 ## 아키텍처 규칙
 
-- 서버 모듈: radio(주파수/방송), story(사연/대기열), event(이상 현상), admin(모니터링), gateway(WebSocket).
+- 서버 모듈: radio(주파수/방송), story(사연/대기열), event(이상 현상), admin(모니터링), gateway(Socket.IO).
 - 모듈 간 계약은 packages/contracts에만 정의한다(DTO, WS 이벤트 이름·페이로드). 다른 모듈 내부 파일을 직접 import하지 않는다.
 - WS 이벤트 이름은 domain:action 형식(radio:tune, story:submitted, event:anomaly).
 - 상태의 진실은 서버. 이상 현상 발생 판정은 반드시 서버에서 한다.

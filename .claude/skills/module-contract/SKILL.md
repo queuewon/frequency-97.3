@@ -2,6 +2,7 @@
 name: module-contract
 description: 새 모듈이나 WS 이벤트를 추가하기 전에 packages/contracts에 DTO·이벤트 타입을 먼저 설계할 때 사용
 ---
+
 # module-contract
 
 대상 기능: $ARGUMENTS
