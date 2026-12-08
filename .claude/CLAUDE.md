@@ -58,7 +58,6 @@ ESLint는 typescript-eslint의 `recommendedTypeChecked`를 `projectService`로 �
 - 사연 제출은 clientRequestId로 멱등 처리.
 - 클라이언트는 store(WS·상태)와 renderer(화면)를 분리한다. renderer는 소켓을 직접 다루지 않는다.
 
-
 ## 버전 제약
 
 - TypeScript는 루트 devDependency에서 `^6`으로 고정했다. TS 7.0에는 Nest CLI가 쓰는 컴파일러 API가 없어서 `nest build`가 실패한다. TS 7.1 이상과 Nest CLI 지원을 확인하기 전에는 올리지 말 것.
