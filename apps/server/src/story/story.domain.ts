@@ -1,0 +1,112 @@
+// Pure story domain logic: no IO, no Nest. StoryService wires these to Mongo/Redis.
+import {
+  CommonErrorCode,
+  STORY_CONTENT_MAX_LENGTH,
+  STORY_NICKNAME_MAX_LENGTH,
+  StoryErrorCode,
+  type StorySubmitResult,
+  type StorySubmittedPayload,
+  type WsError,
+} from '@frequency/contracts';
+
+export type StoryValidationError = WsError<StoryErrorCode | CommonErrorCode>;
+
+export interface ValidStorySubmission {
+  clientRequestId: string;
+  content: string;
+  nickname: string | null;
+}
+
+export type StoryValidationResult =
+  { ok: true; value: ValidStorySubmission } | { ok: false; error: StoryValidationError };
+
+// The persisted facts a submit result is rebuilt from (new or duplicate).
+export interface StoredStory {
+  storyId: string;
+  frequency: number;
+  nickname: string | null;
+  queuePosition: number;
+  submittedAt: Date;
+}
+
+const fail = (code: StoryValidationError['code'], message: string): StoryValidationResult => ({
+  ok: false,
+  error: { code, message },
+});
+
+// Payload arrives from the socket untyped, so every field is checked at runtime.
+// Lengths are UTF-16 units after trim, matching the client's input maxlength.
+export function validateStorySubmission(payload: unknown): StoryValidationResult {
+  if (typeof payload !== 'object' || payload === null) {
+    return fail(CommonErrorCode.ValidationFailed, 'payload must be an object');
+  }
+  const { clientRequestId, content, nickname } = payload as Record<string, unknown>;
+
+  if (typeof clientRequestId !== 'string' || clientRequestId.trim() === '') {
+    return fail(CommonErrorCode.ValidationFailed, 'clientRequestId is required');
+  }
+  if (typeof content !== 'string') {
+    return fail(CommonErrorCode.ValidationFailed, 'content must be a string');
+  }
+  if (nickname !== undefined && nickname !== null && typeof nickname !== 'string') {
+    return fail(CommonErrorCode.ValidationFailed, 'nickname must be a string');
+  }
+
+  const trimmedContent = content.trim();
+  if (trimmedContent === '') {
+    return fail(StoryErrorCode.ContentEmpty, 'content is empty');
+  }
+  if (trimmedContent.length > STORY_CONTENT_MAX_LENGTH) {
+    return fail(
+      StoryErrorCode.ContentTooLong,
+      `content exceeds ${STORY_CONTENT_MAX_LENGTH} characters`,
+    );
+  }
+
+  const trimmedNickname = typeof nickname === 'string' ? nickname.trim() : '';
+  if (trimmedNickname.length > STORY_NICKNAME_MAX_LENGTH) {
+    return fail(
+      CommonErrorCode.ValidationFailed,
+      `nickname exceeds ${STORY_NICKNAME_MAX_LENGTH} characters`,
+    );
+  }
+
+  return {
+    ok: true,
+    value: {
+      clientRequestId: clientRequestId.trim(),
+      content: trimmedContent,
+      nickname: trimmedNickname === '' ? null : trimmedNickname,
+    },
+  };
+}
+
+// Redis list holding queued story ids for one frequency (FIFO: RPUSH / LPOP).
+export function storyQueueKey(frequency: number): string {
+  return `story:queue:${frequency.toFixed(1)}`;
+}
+
+export function toSubmitResult(story: StoredStory, duplicate: boolean): StorySubmitResult {
+  return {
+    storyId: story.storyId,
+    frequency: story.frequency,
+    queuePosition: story.queuePosition,
+    duplicate,
+  };
+}
+
+// queueLength equals the new story's position: it was just appended to the tail.
+export function toSubmittedPayload(story: StoredStory): StorySubmittedPayload {
+  return {
+    storyId: story.storyId,
+    frequency: story.frequency,
+    nickname: story.nickname,
+    queueLength: story.queuePosition,
+    submittedAt: story.submittedAt.toISOString(),
+  };
+}
+
+// MongoServerError E11000: the clientRequestId unique index rejected the insert.
+export function isDuplicateKeyError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 11000;
+}
