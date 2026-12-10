@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import {
   type StorySubmitAck,
@@ -9,8 +9,13 @@ import { Model, Types } from 'mongoose';
 import { StoryQueueService } from './story-queue.service';
 import {
   type ClaimResult,
+  classifyOrphan,
+  frequencyFromOnAirKey,
   isDuplicateKeyError,
+  ORPHAN_GRACE_MS,
+  PENDING_RETRY_AFTER_MS,
   type StoredStory,
+  toOnAirStory,
   toSubmitResult,
   toSubmittedPayload,
   validateStorySubmission,
@@ -21,6 +26,8 @@ type SubmitOutcome = { ack: StorySubmitAck; submitted: StorySubmittedPayload | n
 
 @Injectable()
 export class StoryService {
+  private readonly logger = new Logger(StoryService.name);
+
   constructor(
     @InjectModel(Story.name) private readonly stories: Model<Story>,
     private readonly queue: StoryQueueService,
@@ -102,9 +109,39 @@ export class StoryService {
   // (crash leftover), or a document that already has airedAt.
   // Mongo/Redis errors are thrown; an id already moved stays in-flight and is
   // returned to the queue by the next recover().
-  claimNext(frequency: number): Promise<ClaimResult> {
-    void frequency;
-    throw new Error('not implemented');
+  //
+  // Failure behaviour: the loop runs LMOVE before the Mongo lookup, so when
+  // findById (or any later Redis call) throws, that id is left in
+  // story:onair:<freq>. It is not lost: recover() at the next start moves it
+  // back to the queue head. Until then later claims skip over it.
+  async claimNext(frequency: number): Promise<ClaimResult> {
+    for (;;) {
+      const storyId = await this.queue.claimHead(frequency);
+      if (storyId === null) return { kind: 'empty' };
+
+      const verdict = classifyOrphan(storyId, Date.now());
+      if (verdict === 'invalid') {
+        await this.drop(frequency, storyId, 'not an ObjectId');
+        continue;
+      }
+
+      const doc = await this.stories.findById(storyId).lean<Story>().exec();
+      if (!doc) {
+        if (verdict === 'recent') {
+          await this.queue.returnToQueueHead(frequency, storyId);
+          return { kind: 'pending', retryAfterMs: PENDING_RETRY_AFTER_MS };
+        }
+        await this.drop(frequency, storyId, `no document after ${ORPHAN_GRACE_MS} ms`);
+        continue;
+      }
+      if (doc.airedAt) {
+        await this.drop(frequency, storyId, `already aired at ${doc.airedAt.toISOString()}`);
+        continue;
+      }
+
+      const queueLength = await this.queue.queueLength(frequency);
+      return { kind: 'story', story: toOnAirStory(storyId, doc), queueLength };
+    }
   }
 
   // Mark a claimed story as aired: set airedAt in Mongo first, then remove the
@@ -112,10 +149,16 @@ export class StoryService {
   // (0 or more). Idempotent for an id that is no longer in-flight.
   // Mongo/Redis errors are thrown; the id then stays in-flight (re-aired after
   // recover() unless airedAt was already written).
-  completeAir(frequency: number, storyId: string): Promise<{ queueLength: number }> {
-    void frequency;
-    void storyId;
-    throw new Error('not implemented');
+  //
+  // The airedAt: null filter keeps the first airing time when called twice.
+  // The in-flight LREM runs even when no document matched, so a missing
+  // document cannot pin an id in the in-flight list.
+  async completeAir(frequency: number, storyId: string): Promise<{ queueLength: number }> {
+    await this.stories
+      .updateOne({ _id: storyId, airedAt: null }, { $set: { airedAt: new Date() } })
+      .exec();
+    await this.queue.removeInFlight(frequency, storyId);
+    return { queueLength: await this.queue.queueLength(frequency) };
   }
 
   // Startup recovery: for every story:onair:* list, move its ids back to the
@@ -123,8 +166,31 @@ export class StoryService {
   // frequencies whose queue is non-empty afterwards (each once, any order;
   // [] when there is nothing to air). Called once before any claimNext.
   // Mongo/Redis errors are thrown.
-  recover(): Promise<number[]> {
-    throw new Error('not implemented');
+  //
+  // Keys are found with SCAN; a key storyOnAirKey would not build is skipped
+  // with a warning. Whether a frequency is returned is decided by its queue
+  // length after the restore, not by the key having been found.
+  async recover(): Promise<number[]> {
+    const frequencies: number[] = [];
+    for (const key of await this.queue.scanInFlightKeys()) {
+      const frequency = frequencyFromOnAirKey(key);
+      if (frequency === null) {
+        this.logger.warn(`recover: skipping unrecognized in-flight key ${key}`);
+        continue;
+      }
+      const moved = await this.queue.restoreInFlight(frequency);
+      if (moved > 0) {
+        this.logger.log(`recover: returned ${moved} in-flight story id(s) to ${key}'s queue`);
+      }
+      if ((await this.queue.queueLength(frequency)) > 0) frequencies.push(frequency);
+    }
+    return frequencies;
+  }
+
+  // Discard an id that can never air: warn, then take it out of the in-flight list.
+  private async drop(frequency: number, storyId: string, reason: string): Promise<void> {
+    this.logger.warn(`claimNext(${frequency}): dropping story ${storyId}: ${reason}`);
+    await this.queue.removeInFlight(frequency, storyId);
   }
 
   private async findByRequestId(clientRequestId: string): Promise<StoredStory | null> {
