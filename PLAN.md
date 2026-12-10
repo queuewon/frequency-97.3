@@ -142,15 +142,28 @@ gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병�
 
 ### story
 
-- [ ] `formatFrequency` 적용 (대기열 키 `story:queue:<freq>`의 `toFixed(1)` 대체)
-- [ ] `clientRequestId` 최대 길이 검증
+- [x] `formatFrequency` 적용 (대기열 키 `story:queue:<freq>`의 `toFixed(1)` 대체)
+- [x] `clientRequestId` 최대 길이 검증
   - 지금은 빈 문자열만 거절한다. contracts의 `STORY_CLIENT_REQUEST_ID_MAX_LENGTH`로 story 검증에서 확인한다.
-- [ ] `nickname: null` 거절
+  - trim 후 비었거나 64자를 넘으면 `VALIDATION_FAILED`. 저장·멱등 키도 trim한 값.
+- [x] `nickname: null` 거절
   - story 도메인은 `null`을 닉네임 없음으로 받지만 gateway 타입 가드는 `VALIDATION_FAILED`로 거절한다. 계약(`nickname?: string`)에 맞춰 거절로 통일하고, 클라이언트는 빈 닉네임이면 필드를 생략한다.
-- [ ] 송출용 `takeNext` (Mongo에 없는 id는 건너뛰기)
+  - 빈 문자열·공백만 있는 문자열은 계속 `null`(닉네임 없음)로 저장·방송한다.
+- [x] 송출용 `takeNext` (Mongo에 없는 id는 건너뛰기)
   - story는 Redis 대기열에 먼저 넣고 Mongo에 저장한다. 그 사이 프로세스가 죽으면 문서 없는 storyId가 대기열에 남는다. 송출 시 Mongo에 없는 id는 건너뛰고 대기열에서 제거한다.
+  - `StoryService.takeNext(frequency): Promise<OnAirStory | null>`. 대기열(`StoryQueueService.popFront`, LPOP) 앞에서 id를 꺼내 Mongo 문서를 찾고, 없거나 ObjectId 형식이 아니면 경고 로그 후 다음 id. 대기열이 비면 `null`. Mongo/Redis 장애는 throw.
+  - `OnAirStory { storyId, frequency, nickname, content, submittedAt(ISO 8601) }`은 story 모듈 내부 타입(`index.ts`에서 export). 송출 WS 계약이 생기면 contracts로 옮긴다.
+  - 아직 호출하는 곳 없음. gateway 연결은 송출 기능에서 한다.
+
+알려진 한계 (MVP에서 허용):
+
+- at-most-once: LPOP 뒤 반환 전에 프로세스가 죽거나 Mongo 조회가 throw하면 그 사연은 대기열에서 이미 빠져 유실된다. 필요해지면 LMOVE로 처리 중 목록에 옮긴 뒤 송출 완료 시 지우는 방식(at-least-once)을 검토한다.
+- submit은 enqueue → insert 순서라, 그 사이에 `takeNext`가 같은 id를 꺼내면 문서가 아직 없어 건너뛴다. 이후 insert가 성공하면 그 사연은 저장은 됐지만 송출되지 않는다. 송출 주기가 짧아지거나 실제로 문제가 되면, 문서 없음 판정 전에 짧게 재조회하거나 insert 후 enqueue로 순서를 바꾸는 방식(이 경우 `queuePosition` 저장 방식 재설계)을 검토한다.
 
 요청:
+
+- (gateway, 송출 기능 때) `takeNext`는 throw로 장애를 알린다(ack 없음). 송출 루프에서 잡아 로그 후 다음 주기로 넘기면 된다. `null`은 "이 주파수에 보낼 사연 없음"이다.
+- (contracts, 송출 기능 때) 송출 이벤트(예: `story:on-air`) 계약을 정의할 때 `OnAirStory` 모양을 페이로드로 옮겨 달라. 그때 story는 내부 타입을 contracts 타입으로 바꾼다.
 
 ### gateway
 

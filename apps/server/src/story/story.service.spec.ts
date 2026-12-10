@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
 import { StoryErrorCode } from '@frequency/contracts';
@@ -125,5 +126,91 @@ describe('StoryService.submit', () => {
 
     await expect(service.submit(97.3, payload)).rejects.toThrow('mongo down');
     expect(queue.remove).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('StoryService.takeNext', () => {
+  const exec = jest.fn();
+  const stories = { findById: jest.fn(() => ({ lean: () => ({ exec }) })) };
+  const queue = { popFront: jest.fn() };
+  let service: StoryService;
+  let warn: jest.SpyInstance;
+
+  const idA = new Types.ObjectId().toHexString();
+  const idB = new Types.ObjectId().toHexString();
+  const docB = {
+    frequency: 97.3,
+    content: 'on air',
+    nickname: 'dj',
+    submittedAt: new Date('2026-12-10T00:00:00.000Z'),
+  };
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    exec.mockReset();
+    queue.popFront.mockReset();
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        StoryService,
+        { provide: getModelToken(Story.name), useValue: stories },
+        { provide: StoryQueueService, useValue: queue },
+      ],
+    }).compile();
+    service = moduleRef.get(StoryService);
+  });
+
+  afterEach(() => warn.mockRestore());
+
+  it('returns null without touching Mongo when the queue is empty', async () => {
+    queue.popFront.mockResolvedValue(null);
+
+    await expect(service.takeNext(97.3)).resolves.toBeNull();
+    expect(queue.popFront).toHaveBeenCalledWith(97.3);
+    expect(stories.findById).not.toHaveBeenCalled();
+  });
+
+  it('skips an id without a document and returns the next story', async () => {
+    queue.popFront.mockResolvedValueOnce(idA).mockResolvedValueOnce(idB);
+    exec.mockResolvedValueOnce(null).mockResolvedValueOnce(docB);
+
+    await expect(service.takeNext(97.3)).resolves.toEqual({
+      storyId: idB,
+      frequency: 97.3,
+      nickname: 'dj',
+      content: 'on air',
+      submittedAt: '2026-12-10T00:00:00.000Z',
+    });
+    expect(stories.findById.mock.calls).toEqual([[idA], [idB]]);
+    expect(queue.popFront).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(idA));
+  });
+
+  it('returns null when every queued id is missing from Mongo', async () => {
+    queue.popFront
+      .mockResolvedValueOnce(idA)
+      .mockResolvedValueOnce(idB)
+      .mockResolvedValueOnce(null);
+    exec.mockResolvedValue(null);
+
+    await expect(service.takeNext(97.3)).resolves.toBeNull();
+    expect(queue.popFront).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a malformed id without querying Mongo', async () => {
+    queue.popFront.mockResolvedValueOnce('not-an-object-id').mockResolvedValueOnce(null);
+
+    await expect(service.takeNext(97.3)).resolves.toBeNull();
+    expect(stories.findById).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws when Mongo fails after the pop (the story is lost: at-most-once)', async () => {
+    queue.popFront.mockResolvedValueOnce(idA);
+    exec.mockRejectedValue(new Error('mongo down'));
+
+    await expect(service.takeNext(97.3)).rejects.toThrow('mongo down');
   });
 });

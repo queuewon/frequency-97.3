@@ -1,5 +1,6 @@
 import {
   CommonErrorCode,
+  STORY_CLIENT_REQUEST_ID_MAX_LENGTH,
   STORY_CONTENT_MAX_LENGTH,
   STORY_NICKNAME_MAX_LENGTH,
   StoryErrorCode,
@@ -7,6 +8,7 @@ import {
 import {
   isDuplicateKeyError,
   storyQueueKey,
+  toOnAirStory,
   toSubmitResult,
   toSubmittedPayload,
   validateStorySubmission,
@@ -22,8 +24,12 @@ describe('validateStorySubmission', () => {
     });
   });
 
-  it('treats a missing or blank nickname as null', () => {
+  it('treats a missing, empty or blank nickname as null', () => {
     expect(validateStorySubmission(base)).toMatchObject({ ok: true, value: { nickname: null } });
+    expect(validateStorySubmission({ ...base, nickname: '' })).toMatchObject({
+      ok: true,
+      value: { nickname: null },
+    });
     expect(validateStorySubmission({ ...base, nickname: '   ' })).toMatchObject({
       ok: true,
       value: { nickname: null },
@@ -68,12 +74,30 @@ describe('validateStorySubmission', () => {
     });
   });
 
+  it('accepts a clientRequestId at exactly the max length and trims it', () => {
+    const clientRequestId = 'r'.repeat(STORY_CLIENT_REQUEST_ID_MAX_LENGTH);
+    expect(
+      validateStorySubmission({ ...base, clientRequestId: ` ${clientRequestId} ` }),
+    ).toMatchObject({ ok: true, value: { clientRequestId } });
+  });
+
+  it('rejects a clientRequestId over the max length with VALIDATION_FAILED', () => {
+    const clientRequestId = 'r'.repeat(STORY_CLIENT_REQUEST_ID_MAX_LENGTH + 1);
+    expect(validateStorySubmission({ ...base, clientRequestId })).toMatchObject({
+      ok: false,
+      error: { code: CommonErrorCode.ValidationFailed },
+    });
+  });
+
   it.each([
     ['null payload', null],
     ['missing clientRequestId', { content: 'x' }],
-    ['blank clientRequestId', { clientRequestId: ' ', content: 'x' }],
+    ['empty clientRequestId', { clientRequestId: '', content: 'x' }],
+    ['whitespace-only clientRequestId', { clientRequestId: ' \t\n ', content: 'x' }],
+    ['non-string clientRequestId', { clientRequestId: 42, content: 'x' }],
     ['non-string content', { clientRequestId: 'r', content: 42 }],
     ['non-string nickname', { clientRequestId: 'r', content: 'x', nickname: 7 }],
+    ['null nickname', { clientRequestId: 'r', content: 'x', nickname: null }],
   ])('rejects malformed input (%s) with VALIDATION_FAILED', (_label, payload) => {
     expect(validateStorySubmission(payload)).toMatchObject({
       ok: false,
@@ -117,6 +141,24 @@ describe('result mapping', () => {
       frequency: 97.3,
       nickname: null,
       queueLength: 3,
+      submittedAt: '2026-12-10T00:00:00.000Z',
+    });
+  });
+});
+
+describe('toOnAirStory', () => {
+  it('maps a stored document to the on-air shape with ISO time', () => {
+    const doc = {
+      frequency: 97.3,
+      nickname: null,
+      content: 'hello',
+      submittedAt: new Date('2026-12-10T00:00:00.000Z'),
+    };
+    expect(toOnAirStory('s1', doc)).toEqual({
+      storyId: 's1',
+      frequency: 97.3,
+      nickname: null,
+      content: 'hello',
       submittedAt: '2026-12-10T00:00:00.000Z',
     });
   });

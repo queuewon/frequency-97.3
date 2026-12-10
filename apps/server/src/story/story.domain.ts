@@ -1,6 +1,8 @@
 // Pure story domain logic: no IO, no Nest. StoryService wires these to Mongo/Redis.
 import {
   CommonErrorCode,
+  formatFrequency,
+  STORY_CLIENT_REQUEST_ID_MAX_LENGTH,
   STORY_CONTENT_MAX_LENGTH,
   STORY_NICKNAME_MAX_LENGTH,
   StoryErrorCode,
@@ -29,6 +31,19 @@ export interface StoredStory {
   submittedAt: Date;
 }
 
+// A story taken off the front of a frequency's queue, ready to go on air.
+// Internal to the story module until the on-air WS contract exists; the shape
+// mirrors StorySubmittedPayload plus content.
+export interface OnAirStory {
+  storyId: string;
+  frequency: number;
+  // null means "no nickname".
+  nickname: string | null;
+  content: string;
+  // ISO 8601
+  submittedAt: string;
+}
+
 const fail = (code: StoryValidationError['code'], message: string): StoryValidationResult => ({
   ok: false,
   error: { code, message },
@@ -42,14 +57,25 @@ export function validateStorySubmission(payload: unknown): StoryValidationResult
   }
   const { clientRequestId, content, nickname } = payload as Record<string, unknown>;
 
-  if (typeof clientRequestId !== 'string' || clientRequestId.trim() === '') {
+  if (typeof clientRequestId !== 'string') {
     return fail(CommonErrorCode.ValidationFailed, 'clientRequestId is required');
+  }
+  const trimmedRequestId = clientRequestId.trim();
+  if (trimmedRequestId === '') {
+    return fail(CommonErrorCode.ValidationFailed, 'clientRequestId is required');
+  }
+  if (trimmedRequestId.length > STORY_CLIENT_REQUEST_ID_MAX_LENGTH) {
+    return fail(
+      CommonErrorCode.ValidationFailed,
+      `clientRequestId exceeds ${STORY_CLIENT_REQUEST_ID_MAX_LENGTH} characters`,
+    );
   }
   if (typeof content !== 'string') {
     return fail(CommonErrorCode.ValidationFailed, 'content must be a string');
   }
-  if (nickname !== undefined && nickname !== null && typeof nickname !== 'string') {
-    return fail(CommonErrorCode.ValidationFailed, 'nickname must be a string');
+  // Contract: omit nickname for "no nickname"; null is not accepted.
+  if (nickname !== undefined && typeof nickname !== 'string') {
+    return fail(CommonErrorCode.ValidationFailed, 'nickname must be a string when present');
   }
 
   const trimmedContent = content.trim();
@@ -74,7 +100,7 @@ export function validateStorySubmission(payload: unknown): StoryValidationResult
   return {
     ok: true,
     value: {
-      clientRequestId: clientRequestId.trim(),
+      clientRequestId: trimmedRequestId,
       content: trimmedContent,
       nickname: trimmedNickname === '' ? null : trimmedNickname,
     },
@@ -82,8 +108,10 @@ export function validateStorySubmission(payload: unknown): StoryValidationResult
 }
 
 // Redis list holding queued story ids for one frequency (FIFO: RPUSH / LPOP).
+// The frequency part comes from contracts' formatFrequency, so it matches
+// room names and radio keys for the same frequency.
 export function storyQueueKey(frequency: number): string {
-  return `story:queue:${frequency.toFixed(1)}`;
+  return `story:queue:${formatFrequency(frequency)}`;
 }
 
 export function toSubmitResult(story: StoredStory, duplicate: boolean): StorySubmitResult {
@@ -103,6 +131,19 @@ export function toSubmittedPayload(story: StoredStory): StorySubmittedPayload {
     nickname: story.nickname,
     queueLength: story.queuePosition,
     submittedAt: story.submittedAt.toISOString(),
+  };
+}
+
+export function toOnAirStory(
+  storyId: string,
+  doc: { frequency: number; nickname: string | null; content: string; submittedAt: Date },
+): OnAirStory {
+  return {
+    storyId,
+    frequency: doc.frequency,
+    nickname: doc.nickname,
+    content: doc.content,
+    submittedAt: doc.submittedAt.toISOString(),
   };
 }
 
