@@ -8,6 +8,7 @@ import {
 import {
   isDuplicateKeyError,
   storyQueueKey,
+  toOnAirStory,
   toSubmitResult,
   toSubmittedPayload,
   validateStorySubmission,
@@ -140,6 +141,24 @@ describe('result mapping', () => {
       frequency: 97.3,
       nickname: null,
       queueLength: 3,
+      submittedAt: '2026-12-10T00:00:00.000Z',
+    });
+  });
+});
+
+describe('toOnAirStory', () => {
+  it('maps a stored document to the on-air shape with ISO time', () => {
+    const doc = {
+      frequency: 97.3,
+      nickname: null,
+      content: 'hello',
+      submittedAt: new Date('2026-12-10T00:00:00.000Z'),
+    };
+    expect(toOnAirStory('s1', doc)).toEqual({
+      storyId: 's1',
+      frequency: 97.3,
+      nickname: null,
+      content: 'hello',
       submittedAt: '2026-12-10T00:00:00.000Z',
     });
   });

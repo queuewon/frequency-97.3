@@ -31,6 +31,19 @@ export interface StoredStory {
   submittedAt: Date;
 }
 
+// A story taken off the front of a frequency's queue, ready to go on air.
+// Internal to the story module until the on-air WS contract exists; the shape
+// mirrors StorySubmittedPayload plus content.
+export interface OnAirStory {
+  storyId: string;
+  frequency: number;
+  // null means "no nickname".
+  nickname: string | null;
+  content: string;
+  // ISO 8601
+  submittedAt: string;
+}
+
 const fail = (code: StoryValidationError['code'], message: string): StoryValidationResult => ({
   ok: false,
   error: { code, message },
@@ -118,6 +131,19 @@ export function toSubmittedPayload(story: StoredStory): StorySubmittedPayload {
     nickname: story.nickname,
     queueLength: story.queuePosition,
     submittedAt: story.submittedAt.toISOString(),
+  };
+}
+
+export function toOnAirStory(
+  storyId: string,
+  doc: { frequency: number; nickname: string | null; content: string; submittedAt: Date },
+): OnAirStory {
+  return {
+    storyId,
+    frequency: doc.frequency,
+    nickname: doc.nickname,
+    content: doc.content,
+    submittedAt: doc.submittedAt.toISOString(),
   };
 }
 
