@@ -108,12 +108,46 @@ room 이름 규칙:
 
 ## 후속 작업
 
-gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목. MVP 범위 안에서 필요할 때 처리한다.
+gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병렬로 나눈다. MVP 범위 안에서 처리한다.
 
-- [ ] Redis 휘발성 키 TTL·재시작 정리: `radio:socket:*`, `radio:listeners:*`에 TTL이 없어 서버가 비정상 종료되면 끊긴 소켓이 청취자 수에 남는다. 기동 시 정리하거나 TTL+갱신 방식을 정한다.
-- [ ] `toFixed(1)` 공용 함수화: gateway `frequencyRoom`, radio `frequencyToKeyPart`, story 대기열 키가 각자 `toFixed(1)`을 쓴다. 주파수 문자열 표기를 contracts 한 곳으로 모은다.
-- [ ] 대기열–Mongo 불일치: story는 Redis 대기열에 먼저 넣고 Mongo에 저장한다. 그 사이 프로세스가 죽으면 문서 없는 storyId가 대기열에 남는다. 송출 시 Mongo에 없는 id는 건너뛰고 대기열에서 제거한다.
-- [ ] `enableShutdownHooks`: `main.ts`에서 켜서 종료 시 Redis/Mongo 연결을 정리하고 소켓 정리가 돌게 한다.
-- [ ] `nickname: null` 정책: story 도메인은 `null`을 닉네임 없음으로 받지만 gateway 타입 가드는 `VALIDATION_FAILED`로 거절한다. 계약(`nickname?: string`)에 맞춰 한쪽으로 통일하고 클라이언트는 빈 닉네임이면 필드를 생략한다.
-- [ ] tune 부분 실패: `radio.tune`이 Redis를 바꾼 뒤 room 이동·방송이 실패하면 ack는 `INTERNAL`인데 Redis에는 새 주파수가 남는다. 연속 tune 겹침과 함께 소켓별 직렬화나 보상 처리를 검토한다.
-- [ ] `clientRequestId` 길이 제한: 지금은 빈 문자열만 거절한다. 최대 길이 상수를 contracts에 두고 story 검증에서 확인한다.
+> 문서 맨 위 규칙이 여기에도 적용된다: 각 세션은 아래 자기 하위 섹션만 수정하고, 그 밖의 변경이 필요하면 자기 하위 섹션의 '요청:'에 적는다.
+
+### main (완료)
+
+- [x] contracts 보강: `formatFrequency`, `STORY_CLIENT_REQUEST_ID_MAX_LENGTH`, nickname 정책 주석
+  - gateway `frequencyRoom`, radio `frequencyToKeyPart`, story 대기열 키가 각자 `toFixed(1)`을 쓰고 있어서, 주파수 문자열 표기를 contracts 한 곳으로 모았다.
+- [x] `enableShutdownHooks`: `main.ts`에서 켜서 종료 시 Redis/Mongo 연결을 정리하고 소켓 정리가 돌게 한다.
+  - Nest 기본 동작대로 훅 실행 후 같은 시그널을 다시 보내므로, 프로세스는 exit code가 아니라 SIGTERM 시그널로 끝난다.
+
+요청: 없음
+
+### radio
+
+- [ ] `formatFrequency` 적용 (`frequencyToKeyPart`의 `toFixed(1)` 대체)
+- [ ] 기동 시 남은 `radio:*` 키 정리 (TTL 대신, 단일 인스턴스 전제)
+  - `radio:socket:*`, `radio:listeners:*`에 TTL이 없어 서버가 비정상 종료되면 끊긴 소켓이 청취자 수에 남는다.
+  - 멀티 인스턴스로 가면 인스턴스별 소켓 목록으로 정리하는 방식을 다시 검토한다.
+
+요청:
+
+### story
+
+- [ ] `formatFrequency` 적용 (대기열 키 `story:queue:<freq>`의 `toFixed(1)` 대체)
+- [ ] `clientRequestId` 최대 길이 검증
+  - 지금은 빈 문자열만 거절한다. contracts의 `STORY_CLIENT_REQUEST_ID_MAX_LENGTH`로 story 검증에서 확인한다.
+- [ ] `nickname: null` 거절
+  - story 도메인은 `null`을 닉네임 없음으로 받지만 gateway 타입 가드는 `VALIDATION_FAILED`로 거절한다. 계약(`nickname?: string`)에 맞춰 거절로 통일하고, 클라이언트는 빈 닉네임이면 필드를 생략한다.
+- [ ] 송출용 `takeNext` (Mongo에 없는 id는 건너뛰기)
+  - story는 Redis 대기열에 먼저 넣고 Mongo에 저장한다. 그 사이 프로세스가 죽으면 문서 없는 storyId가 대기열에 남는다. 송출 시 Mongo에 없는 id는 건너뛰고 대기열에서 제거한다.
+
+요청:
+
+### gateway
+
+- [ ] `formatFrequency` 적용 (`frequencyRoom`의 `toFixed(1)` 대체)
+- [ ] 소켓별 직렬화 (tune / submit / disconnect)
+  - 한 소켓이 `radio:tune`을 연속으로 보내 응답 전에 겹치면 room 이동 순서가 꼬일 수 있다.
+- [ ] tune 이후 단계 실패 처리
+  - `radio.tune`이 Redis를 바꾼 뒤 room 이동·방송이 실패하면 ack는 `INTERNAL`인데 Redis에는 새 주파수가 남는다. 직렬화와 함께 보상 처리를 검토한다.
+
+요청:
