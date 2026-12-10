@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -8,6 +8,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import {
+  BroadcastEvent,
   type ClientToServerEvents,
   CommonErrorCode,
   RadioEvent,
@@ -20,6 +21,7 @@ import {
   type WsError,
 } from '@frequency/contracts';
 import type { Server, Socket } from 'socket.io';
+import { BroadcastService } from '../broadcast';
 import { RadioService } from '../radio';
 import { StoryService } from '../story';
 import { isRadioTunePayload, isStorySubmitPayload } from './payload-guards';
@@ -36,10 +38,11 @@ function fail<TCode extends string>(code: TCode, message: string) {
 const INTERNAL_ERROR = fail(CommonErrorCode.Internal, 'Internal server error');
 
 @WebSocketGateway()
-export class AppGateway implements OnGatewayDisconnect {
+export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AppGateway.name);
   // tune, submit and disconnect of one socket run one at a time in arrival order.
   private readonly queue = new SocketTaskQueue();
+  private unsubscribeBroadcast: (() => void) | null = null;
 
   @WebSocketServer()
   private readonly server!: AppServer;
@@ -47,7 +50,27 @@ export class AppGateway implements OnGatewayDisconnect {
   constructor(
     private readonly radio: RadioService,
     private readonly story: StoryService,
+    private readonly broadcast: BroadcastService,
   ) {}
+
+  // Relay the broadcast scheduler's events to the frequency room. Subscribed
+  // here rather than in afterInit so it does not depend on the WS adapter
+  // lifecycle; this.server is only read when an event fires.
+  onModuleInit(): void {
+    this.unsubscribeBroadcast = this.broadcast.subscribe({
+      onAir: (payload) => {
+        this.server.to(frequencyRoom(payload.frequency)).emit(BroadcastEvent.OnAir, payload);
+      },
+      onEnded: (payload) => {
+        this.server.to(frequencyRoom(payload.frequency)).emit(BroadcastEvent.Ended, payload);
+      },
+    });
+  }
+
+  onModuleDestroy(): void {
+    this.unsubscribeBroadcast?.();
+    this.unsubscribeBroadcast = null;
+  }
 
   // radio:tune — move the socket between frequency rooms and broadcast
   // radio:listeners to both the previous and the new room. Returns the ack.
@@ -65,8 +88,9 @@ export class AppGateway implements OnGatewayDisconnect {
   // After radio.tune succeeds there are two steps:
   // 1. state change (room move): must match Redis, so a failure is compensated
   //    by untune() and answered with INTERNAL;
-  // 2. notification (radio:listeners): best effort; Redis and rooms are already
-  //    consistent and the next broadcast corrects the count, so the ack stays ok.
+  // 2. notification (radio:listeners, the on-air story to this socket, kick):
+  //    best effort; Redis and rooms are already consistent and the next
+  //    broadcast corrects the count, so the ack stays ok.
   private async tune(client: AppSocket, requested: number): Promise<RadioTuneAck> {
     let result: Awaited<ReturnType<RadioService['tune']>>;
     try {
@@ -94,7 +118,31 @@ export class AppGateway implements OnGatewayDisconnect {
     if (left !== null) await this.tryBroadcastListeners(left);
     // Joined above, so the tuning socket also receives the new count.
     await this.tryBroadcastListeners(frequency);
+    this.tryJoinBroadcast(client, frequency);
     return ack;
+  }
+
+  // A socket that just tuned in gets the story on air (if any) so it can join
+  // mid-broadcast; otherwise kick so a queued story starts now that there is a
+  // listener. Best effort: failures are logged, the tune ack is unaffected.
+  private tryJoinBroadcast(client: AppSocket, frequency: number): void {
+    try {
+      const current = this.broadcast.getCurrent(frequency);
+      if (current) client.emit(BroadcastEvent.OnAir, current);
+    } catch (err) {
+      this.logger.warn(`broadcast:onAir to ${client.id} failed: ${String(err)}`);
+    }
+    this.tryKick(frequency);
+  }
+
+  // kick is fire-and-forget and should not throw; guarded anyway so a
+  // scheduler bug can never fail a tune or submit ack.
+  private tryKick(frequency: number): void {
+    try {
+      this.broadcast.kick(frequency);
+    } catch (err) {
+      this.logger.warn(`broadcast kick for ${frequencyRoom(frequency)} failed: ${String(err)}`);
+    }
   }
 
   // Compensation for a failed room move: Redis says the new frequency while the
@@ -129,7 +177,8 @@ export class AppGateway implements OnGatewayDisconnect {
   }
 
   // story:submit — resolve the socket's frequency (NOT_TUNED if none), submit,
-  // and broadcast story:submitted to that frequency room when a new story is queued.
+  // and broadcast story:submitted to that frequency room when a new story is
+  // queued, then kick the broadcast scheduler for that frequency.
   @SubscribeMessage(StoryEvent.Submit)
   async handleSubmit(
     @ConnectedSocket() client: AppSocket,
@@ -155,6 +204,7 @@ export class AppGateway implements OnGatewayDisconnect {
       const { ack, submitted } = await this.story.submit(frequency, payload);
       if (submitted) {
         this.server.to(frequencyRoom(submitted.frequency)).emit(StoryEvent.Submitted, submitted);
+        this.tryKick(submitted.frequency);
       }
       return ack;
     } catch (err) {
