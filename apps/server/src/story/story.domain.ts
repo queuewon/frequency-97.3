@@ -1,6 +1,7 @@
 // Pure story domain logic: no IO, no Nest. StoryService wires these to Mongo/Redis.
 import {
   CommonErrorCode,
+  formatFrequency,
   STORY_CONTENT_MAX_LENGTH,
   STORY_NICKNAME_MAX_LENGTH,
   StoryErrorCode,
@@ -82,8 +83,10 @@ export function validateStorySubmission(payload: unknown): StoryValidationResult
 }
 
 // Redis list holding queued story ids for one frequency (FIFO: RPUSH / LPOP).
+// The frequency part comes from contracts' formatFrequency, so it matches
+// room names and radio keys for the same frequency.
 export function storyQueueKey(frequency: number): string {
-  return `story:queue:${frequency.toFixed(1)}`;
+  return `story:queue:${formatFrequency(frequency)}`;
 }
 
 export function toSubmitResult(story: StoredStory, duplicate: boolean): StorySubmitResult {
