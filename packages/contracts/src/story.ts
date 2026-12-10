@@ -2,6 +2,9 @@ import type { WsAck } from './common.js';
 
 export const STORY_CONTENT_MAX_LENGTH = 500;
 export const STORY_NICKNAME_MAX_LENGTH = 20;
+// Clients send a UUID (36 chars); the limit leaves headroom for other id formats.
+// The server trims clientRequestId; if it is then empty or longer than this, the ack is VALIDATION_FAILED.
+export const STORY_CLIENT_REQUEST_ID_MAX_LENGTH = 64;
 
 export const StoryEvent = {
   // client → server: submit a story to the socket's currently tuned frequency;
@@ -21,8 +24,13 @@ export type StoryErrorCode = (typeof StoryErrorCode)[keyof typeof StoryErrorCode
 
 export interface StorySubmitPayload {
   // Client-generated UUID; resubmitting the same id returns the original result.
+  // Trimmed by the server; empty or longer than STORY_CLIENT_REQUEST_ID_MAX_LENGTH -> VALIDATION_FAILED.
   clientRequestId: string;
   content: string;
+  // Omit the field when there is no nickname (do not send null).
+  // null or any non-string value -> VALIDATION_FAILED.
+  // Empty or whitespace-only strings are treated as "no nickname" (stored and broadcast as null).
+  // Trimmed by the server before the STORY_NICKNAME_MAX_LENGTH check.
   nickname?: string;
 }
 
@@ -42,6 +50,7 @@ export type StorySubmitAck = WsAck<StorySubmitResult, StoryErrorCode>;
 export interface StorySubmittedPayload {
   storyId: string;
   frequency: number;
+  // null means "no nickname".
   nickname: string | null;
   queueLength: number;
   // ISO 8601

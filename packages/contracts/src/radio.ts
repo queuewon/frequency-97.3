@@ -6,6 +6,14 @@ export const FREQUENCY_MIN = 87.5;
 export const FREQUENCY_MAX = 108.0;
 export const FREQUENCY_STEP = 0.1;
 
+// Canonical string form of a frequency: one decimal place (97.3 -> "97.3", 100 -> "100.0").
+// Rounds to 0.1 first so float noise (97.30000000000001) cannot leak into the string.
+// Redis keys, Socket.IO room names and on-screen labels must all use this one function.
+// Pure and dependency-free: the only runtime code allowed in contracts.
+export function formatFrequency(frequency: number): string {
+  return (Math.round(frequency * 10) / 10).toFixed(1);
+}
+
 export const RadioEvent = {
   // client → server: switch this socket's frequency; server moves the session
   // to the new frequency room and updates the per-frequency listener set in Redis.
