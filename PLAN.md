@@ -115,19 +115,43 @@ room 이름 규칙:
 
 ### store
 
-- [ ] `ClientState`, `Action` 타입과 `reduce` 순수 함수
-- [ ] `createStore`: `getState` / `subscribe`(해제 함수 반환) / 명령(`tune`, `submit`, `retrySubmit` 등)
-- [ ] 소켓 연결 계층: `Socket<ServerToClientEvents, ClientToServerEvents>`, `io()`는 같은 출처, `emitWithAck` + timeout 5초, 이벤트 → action
-- [ ] 테스트(Vitest): 이벤트 수용 규칙(ack 전 onAir 수용, 다른 주파수 이벤트 버림), 오래된 ack 무시, `INTERNAL`, 그 밖의 에러 시 재tune, tune 시 onAir 비움, ended storyId 일치, 재접속 시 재tune, 제출 재시도 시 같은 id, 닉네임 생략, debounce(가짜 타이머)
+- [x] `ClientState`, `Action` 타입과 `reduce` 순수 함수
+- [x] `createStore`: `getState` / `subscribe`(해제 함수 반환) / 명령(`tune`, `submit`, `retrySubmit` 등)
+- [x] 소켓 연결 계층: `Socket<ServerToClientEvents, ClientToServerEvents>`, `io()`는 같은 출처, `emitWithAck` + timeout 5초, 이벤트 → action
+- [x] 테스트(Vitest): 이벤트 수용 규칙(ack 전 onAir 수용, 다른 주파수 이벤트 버림), 오래된 ack 무시, `INTERNAL`, 그 밖의 에러 시 재tune, tune 시 onAir 비움, ended storyId 일치, 재접속 시 재tune, 제출 재시도 시 같은 id, 닉네임 생략, debounce(가짜 타이머)
+
+구현 메모:
+
+- 파일: `state.ts`(타입·초기 상태), `reduce.ts`(순수 reducer, 수용 규칙), `selectors.ts`(`submitBlock`, `needsRetune`, `canRetrySubmit`), `store.ts`(`createStore`), `connection.ts`(store가 받는 작은 `RadioConnection` 인터페이스), `socket-connection.ts`(Socket.IO 구현), `broadcast-time.ts`(now를 인자로 받는 남은 시간·타자 위치 계산), `testing/`(가짜 연결·fixture).
+- `wantedFrequency`: 마지막으로 요청한 주파수. 끊김·tune 실패로 확정(`tunedFrequency`)이 null이 돼도 남아서 재접속 재tune과 "다시 맞추기"의 대상이 된다. 한 번도 tune을 요청하지 않았으면(전원 ON 전) 연결·재연결 때 tune하지 않는다. 그 밖의 에러로 확정 주파수에 재tune할 때는 그 값으로 바뀐다.
+- 끊긴 동안 요청한 tune은 보내지 않고 `wantedFrequency`에만 남긴다(Socket.IO가 버퍼링했다가 재접속 재tune과 겹쳐 보내는 것 방지). 끊기면 진행 중 tune의 ack는 무시한다.
+- 시간·id 주입: `createStore({ connection, timers?, createId? })`. 기본값은 전역 `setTimeout`, `crypto.randomUUID`.
+- 실패한 제출 뒤 입력을 고치면 새 id를 쓴다(예전 id가 서버에 들어갔다면 고친 내용 대신 예전 사연이 멱등 반환되므로). 그대로면 같은 id.
+
+서버 코드와 대조한 점 (규칙은 그대로, 근거만 기록):
+
+- `INTERNAL`은 gateway에서 두 경로로 나온다. `radio.tune`의 Redis 예외(서버는 **이전 주파수·room 그대로**)와 room 이동 실패(untune → 주파수 없음). 클라이언트는 둘을 구분할 수 없다. "확정 null + 다시 맞추기"는 두 경우 모두 안전하다(이벤트는 버리고 제출은 막는다).
+- tune timeout(5초 안에 ack 없음)은 서버 상태를 알 수 없으므로 `INTERNAL`과 같게 처리한다.
+- tune 대기 중에는 제출도 막는다. 서버는 소켓별로 직렬화하므로 새 주파수로 들어가지만, 화면의 확정 주파수와 다를 수 있다.
+- tune 직후에는 대기열 길이를 알 수 없다(ack·`radio:listeners`에 없음). `story:submitted`/`broadcast:onAir`/`broadcast:ended`가 올 때까지 `—`로 표시한다.
 
 ### ui / audio
 
-- [ ] 렌더러: 상태 → DOM, 바뀐 부분만 갱신(매번 innerHTML 전체 교체 금지: 입력 중인 텍스트·포커스가 날아감)
-- [ ] 다이얼, ON AIR 패널(남은 시간·타자 효과는 `requestAnimationFrame`), 제출 폼, 접수 알림
-- [ ] `VoicePlayer`(Web Audio 합성), "전원 ON" 전에는 소리 없음
-- [ ] `main.ts` 배선
+- [x] 렌더러: 상태 → DOM, 바뀐 부분만 갱신(매번 innerHTML 전체 교체 금지: 입력 중인 텍스트·포커스가 날아감)
+- [x] 다이얼, ON AIR 패널(남은 시간·타자 효과는 `requestAnimationFrame`), 제출 폼, 접수 알림
+- [x] `VoicePlayer`(Web Audio 합성), "전원 ON" 전에는 소리 없음
+- [x] `main.ts` 배선
+
+구현 메모:
+
+- 컴포넌트는 `update(state, previous)`에서 상태 조각의 참조가 바뀐 경우에만 DOM을 건드린다. 입력창은 store draft와 값이 다를 때만(제출 성공 후 비울 때) 덮어쓴다. 접수 알림(최대 3개, 입력 없음)만 목록을 통째로 다시 만든다.
+- 전원 ON 클릭에서 `store.tuneNow()`(기본 97.3)와 `AudioContext` 시작을 함께 한다. 전원 ON 전에는 tune도 소리도 없다.
+- 잡음은 끊김, tune 대기, 확정 없음, 다이얼이 확정 주파수에서 벗어났을 때 켠다.
+- 합성 음성은 offset을 의미 있게 쓸 수 없다(반복 패턴). 파일 기반 구현은 `offsetMs`로 seek하면 된다.
 
 요청:
+
+- (radio/gateway, contracts) tune 직후 그 소켓이 현재 대기열 길이를 알 수 있게 해 주세요. 예: tune ack의 `RadioTuneResult`나 `radio:listeners`에 `queueLength` 추가. 지금은 다음 story/broadcast 이벤트까지 대기열이 `—`로 보인다. 계약 변경이므로 제안만 한다.
 
 ## event / admin
 
