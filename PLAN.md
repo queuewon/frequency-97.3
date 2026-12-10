@@ -123,12 +123,22 @@ gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병�
 
 ### radio
 
-- [ ] `formatFrequency` 적용 (`frequencyToKeyPart`의 `toFixed(1)` 대체)
-- [ ] 기동 시 남은 `radio:*` 키 정리 (TTL 대신, 단일 인스턴스 전제)
+- [x] `formatFrequency` 적용 (`frequencyToKeyPart`의 `toFixed(1)` 대체)
+  - `frequencyToKeyPart`를 삭제했다. 청취자 Set 키 접미사와 TUNE Lua가 저장하는 값(`ARGV[2]`)이 모두 `formatFrequency`라서, Lua가 이전 Set 키를 `접두사 .. 저장값`으로 다시 조립할 수 있다.
+  - 위 radio 섹션의 키 표에 있는 `toFixed(1)` 설명은 이제 `formatFrequency`로 읽으면 된다 (그 섹션은 이번 범위가 아니라서 고치지 않았다).
+- [x] 기동 시 남은 `radio:*` 키 정리 (TTL 대신, 단일 인스턴스 전제)
   - `radio:socket:*`, `radio:listeners:*`에 TTL이 없어 서버가 비정상 종료되면 끊긴 소켓이 청취자 수에 남는다.
-  - 멀티 인스턴스로 가면 인스턴스별 소켓 목록으로 정리하는 방식을 다시 검토한다.
+  - `radio.cleanup.ts`의 `RadioStartupCleanup`(OnApplicationBootstrap)이 두 패턴을 `SCAN MATCH … COUNT 500`으로 돌면서 비어 있지 않은 페이지마다 `UNLINK`를 한 번씩 보낸다. `KEYS`는 쓰지 않는다.
+  - **전제**: 서버는 한 대이고, 기동 시점에는 접속한 소켓이 없다. Nest `init()`은 `onApplicationBootstrap`을 await한 다음에 `socketModule.acceptClients()`를 부르고, `listen()`은 `init()`이 끝난 뒤에 HTTP 포트를 연다. 그래서 이때 남아 있는 radio 키는 모두 이전 프로세스의 잔재다.
+  - 종료 시에는 정리하지 않는다. 크래시나 SIGKILL 때는 종료 훅이 돌지 않으므로 어차피 기동 정리가 필요하고, 정리 경로를 하나로 둔다.
+  - Redis 오류가 나거나 정리가 10초 안에 끝나지 않으면 기동을 실패시킨다(throw, exit 1). 확인해 보니 10초 정도 걸렸다. 타임아웃이 없으면 ioredis가 재시도하는 동안(약 1분) 기동이 멈춰 있는다.
+  - `Test.createTestingModule().compile()`은 bootstrap 훅을 부르지 않으므로 DB 없는 테스트에는 영향이 없다.
+  - 실제 확인(Redis DB 15): `radio:socket:test`, `radio:listeners:97.3`, `story:queue:97.3`을 넣고 기동했다 → "Removed 2" 로그가 찍히고 story 키는 남았다.
+  - 멀티 인스턴스로 가면 이 정리가 다른 인스턴스의 살아 있는 세션까지 지운다. 인스턴스별 소켓 Set 같은 방식으로 다시 설계해야 한다.
 
 요청:
+
+- (infra) `RedisModule`의 ioredis 클라이언트에 `error` 리스너가 없어서 Redis가 꺼져 있으면 `[ioredis] Unhandled error event`가 반복해서 찍힌다. 리스너를 달아 Logger로 보내 주세요.
 
 ### story
 
