@@ -242,11 +242,12 @@ main이 깐 공통 토대 (2026-12-11):
 
 담당: `apps/server/src/broadcast/`, 그리고 이번 단계의 송출 연결이 들어가는 `apps/server/src/gateway/app.gateway.ts`
 
-- [ ] 순수 함수 구현과 테스트 (`broadcast.domain.spec.ts`)
+- [x] 순수 함수 구현과 테스트 (`broadcast.domain.spec.ts`)
   - `airDurationMs`: 기본 8초 + 글자당 80ms, 최대 45초를 적용한 뒤 `scale`을 곱한다
   - `pickVoiceId`: storyId로 결정되는 `0` 이상 `BROADCAST_VOICE_COUNT` 미만 정수
   - `BROADCAST_DURATION_SCALE` 파싱: 없거나 양수가 아니면 기본 1
-- [ ] 스케줄러 (`BroadcastService`)
+  - `airDurationMs`는 정수 ms로 반올림한다(`setTimeout`·`durationMs`에 그대로 쓰도록). `pickVoiceId`는 FNV-1a 32비트 해시 % `BROADCAST_VOICE_COUNT`
+- [x] 스케줄러 (`BroadcastService`)
   - 주파수별 송출 상태와 타이머를 메모리에 둔다 (단일 인스턴스 전제를 주석에 적는다)
   - `kick`: 송출 중이 아니고 청취자(`RadioService.getListeners`)가 1명 이상이면 `claimNext`를 부른다. 0명이면 시작하지 않는다
   - `story` → `onAir` 알림 → `durationMs` 뒤 `completeAir` → `onEnded` 알림 → 다음 사연 시도
@@ -255,10 +256,17 @@ main이 깐 공통 토대 (2026-12-11):
   - 송출 중에 청취자가 0명이 돼도 이번 사연은 끝까지 송출한다
   - 같은 주파수에 `kick`이 겹쳐도 `claimNext`는 한 번만 진행한다
   - `onApplicationBootstrap`: `story.recover()` 후 각 주파수에 `kick`. `onModuleDestroy`: 모든 타이머 정리
-- [ ] gateway 연결 (`app.gateway.ts`)
+  - 상태는 `formatFrequency` 키의 Map: 키 없음(idle) / `claiming` / `onAir` / `completing` / `retrying`. idle이 아니면 `kick`을 무시한다
+  - `completeAir`가 실패하면 다음 사연을 꺼내지 않고 5초 뒤 같은 사연의 `completeAir`를 재시도한다(그동안 `getCurrent`는 null). 처리 중 목록에 id가 쌓이지 않게 하려는 것
+  - `recover` 실패는 로그만 남기고 기동을 계속한다. destroy 후에는 `kick`을 무시하고, 진행 중이던 비동기 작업도 타이머를 새로 만들지 않는다
+  - 리스너 호출은 하나씩 try/catch로 감싼다(하나가 throw해도 나머지와 스케줄러는 계속)
+- [x] gateway 연결 (`app.gateway.ts`)
   - 새 사연 제출에 성공하면(`submitted`가 있을 때) `kick`
   - tune 성공 후 `kick`. 송출 중이면 그 소켓에만 `broadcast:onAir`(`getCurrent` 페이로드)를 보낸다
   - `subscribe`로 `onAir`/`onEnded`를 받아 해당 주파수 room에 방송한다 (`frequencyRoom`)
-- [ ] 테스트: 가짜 타이머(`jest.useFakeTimers`)로 스케줄러를 검증하고(StoryService·RadioService mock), gateway 연결은 `app.gateway.spec.ts`에 추가한다
+  - 구독은 `onModuleInit`, 해제는 `onModuleDestroy`. 추가 동작(kick, onAir 단독 전송)은 ack를 바꾸지 않고 실패해도 warn 로그만 남긴다
+- [x] 테스트: 가짜 타이머(`jest.useFakeTimers`)로 스케줄러를 검증하고(StoryService·RadioService mock), gateway 연결은 `app.gateway.spec.ts`에 추가한다
 
 요청:
+
+- (story) `completeAir`는 주석대로 같은 id로 여러 번 불려도 안전해야 한다(broadcast는 실패 시 5초 간격으로 같은 id를 재시도한다). 실제로 `airedAt` 기록은 됐는데 `LREM`에서 실패한 경우에도 재호출이 성공해야 한다.
