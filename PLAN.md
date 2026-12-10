@@ -238,11 +238,11 @@ main이 깐 공통 토대 (2026-12-11):
   - 반환 대상은 처리 중 목록이 있던 주파수 중 되돌린 뒤 대기열 길이가 0보다 큰 것. 처리 중 목록 없이 대기열만 남은 주파수는 반환하지 않는다(그 주파수는 tune 때의 `kick`으로 시작된다)
 - [x] `StoryQueueService.popFront`(LPOP) 정리: 송출 경로에서 더 쓰지 않으면 지운다 (지웠다)
 - [x] 단위 테스트: Redis mock + Mongo model mock (`story.service.spec.ts`, `story.domain.spec.ts`, `story-queue.service.spec.ts`)
-- [ ] 통합 확인 (실제 Redis, mock으로는 증명되지 않음)
-  - `LMOVE` 빈 목록에서 nil → `claimHead`가 `null`을 돌려주는지
-  - `returnToQueueHead`의 Lua 스크립트: 처리 중 목록에서 그 id만 빠지고 대기열 맨 앞에 들어가는지, 처리 중이 아닌 id는 대기열에 넣지 않는지
-  - `restoreInFlight`: 처리 중 `[a, b, c]` + 대기열 `[x]` → 대기열 `[a, b, c, x]`
-  - `story:onair:*` SCAN이 여러 페이지에 걸쳐도 키를 모두 찾는지
+- [x] 통합 확인 (실제 Redis, mock으로는 증명되지 않음). 2026-12-11, 실제 서버 + Redis db15 + Mongo `frequency_itest`, `BROADCAST_DURATION_SCALE=0.05`
+  - `LMOVE` 빈 목록에서 nil → `claimHead`가 `null`을 돌려주는지: 송출이 끝난 뒤 `empty`로 끝나 추가 onAir나 에러가 없었다. 그다음 제출은 15ms 만에 송출됐다(상태가 idle로 돌아감)
+  - `returnToQueueHead`의 Lua 스크립트: 고아 id가 pending으로 약 9초 동안 되돌려지는 동안 대기열과 처리 중 목록을 합쳐 그 id는 항상 1개였다(175번 샘플링)
+  - `restoreInFlight`: 처리 중 `[a, b, c]` + 대기열 `[x]` → 기동 후 대기열 `[a, b, c, x]`. tune하면 a, b, c, x 순서로 송출된다
+  - `story:onair:*` SCAN이 여러 페이지에 걸쳐도 키를 모두 찾는지: 더미 키 2000개와 onair 키 6개(SCAN COUNT 500 기준 5페이지)를 넣고 기동했다. 6개 키 모두 "recover: returned 2"가 찍혔고 각 대기열로 순서대로 옮겨졌다
 
 요청: 없음
 
@@ -277,4 +277,21 @@ main이 깐 공통 토대 (2026-12-11):
 
 요청:
 
-- (story) `completeAir`는 주석대로 같은 id로 여러 번 불려도 안전해야 한다(broadcast는 실패 시 5초 간격으로 같은 id를 재시도한다). 실제로 `airedAt` 기록은 됐는데 `LREM`에서 실패한 경우에도 재호출이 성공해야 한다.
+- [x] (story) `completeAir`는 주석대로 같은 id로 여러 번 불려도 안전해야 한다(broadcast는 실패 시 5초 간격으로 같은 id를 재시도한다). 실제로 `airedAt` 기록은 됐는데 `LREM`에서 실패한 경우에도 재호출이 성공해야 한다.
+  - 완료: story 구현이 이미 충족한다. `updateOne({ _id, airedAt: null })`이라 두 번째 호출은 아무것도 바꾸지 않고, `LREM`은 일치하는 문서가 없어도 실행된다(`story.service.ts`의 `completeAir`, 단위 테스트 "still removes the id ... when no document matched"). 통합 확인에서도 Mongo 장애 중 같은 id의 재시도가 Mongo 복구 뒤 성공하고 다음 사연으로 넘어갔다.
+
+### 통합 확인 결과 (2026-12-11)
+
+실제 서버(`node apps/server/dist/main.js`, PORT 3999)에 Redis db15, Mongo `frequency_itest`, `BROADCAST_DURATION_SCALE=0.05`로 확인했다. 확인 스크립트는 `scripts/itest/`에 두고 커밋하지 않는다. 10개 항목(기본 송출, 순차·FIFO, 중간 입장, 청취자 0명, `kill -9` 복구, 복구 순서, 고아 id, Mongo 장애, SCAN 여러 페이지, 회귀)이 모두 기대대로 동작했다. 예상과 다른 점은 아래와 같다.
+
+- Mongo 장애 중 `completeAir` 실패 로그 간격은 5초가 아니라 **약 35초**(측정값 35007ms)였다. 송출이 끝나고 첫 실패까지 30.0초가 걸렸다. 에러는 `MongoServerSelectionError`이고, 드라이버 기본 `serverSelectionTimeoutMS` 30초에 `BROADCAST_RETRY_DELAY_MS` 5초가 더해진 값이다. 기다리는 동안 다음 사연이 나가지 않았고 `story:onair:97.3` 길이는 1로 유지됐다. Mongo가 다시 뜨면 대기 중이던 시도가 약 0.6초 만에 성공해 `ended`가 나가고 다음 사연으로 넘어갔다.
+- 고아 id의 `pending` 재시도에는 로그가 없다(`broadcast.service.ts`의 `claim` 중 `case 'pending'`). 약 9.2초 동안 로그 없이 재시도하다가 `dropping story ...: no document after 10000 ms` 경고 한 줄만 남는다. 9.2초는 ObjectId 시각이 초 단위라 생긴 오차로, 설계상 9~10초 범위다.
+- 송출 중에 모든 청취자가 다른 주파수로 옮기면 그 사연의 `broadcast:ended`를 받는 소켓이 없다(97.3 room이 비어 있음). 처리는 정상이다(`airedAt` 기록, 처리 중 목록 비움). 다만 클라이언트는 주파수를 바꿀 때 송출 화면을 스스로 정리해야 한다.
+
+### 후속(9단계 후보)
+
+- `claimNext`가 LMOVE 뒤 장애로 throw하면 그 id는 재기동 전까지 처리 중 목록에 머문다(유실은 아님). 후보: `claimNext`를 시작할 때 그 주파수의 처리 중 목록을 먼저 되돌린다.
+- Mongo 장애 감지와 재시도 주기: 서버 선택 타임아웃(기본 30초) 때문에 실패가 늦게 드러나고, 재시도 간격이 사실상 35초가 된다. 후보: `serverSelectionTimeoutMS`를 줄이거나, 재시도 간격을 이 타임아웃까지 포함해 다시 정의한다.
+- Mongo 장애 중 `story:submit`: 코드상 `findOne`이 같은 30초를 기다린 뒤 `INTERNAL`을 돌려줄 것으로 보인다(이번에 확인하지 않음, 추측). 클라이언트 ack 타임아웃과 맞는지, 그 사이 같은 clientRequestId 재전송이 멱등하게 처리되는지 확인이 필요하다.
+- 장애 로그: `completeAir` 실패 한 번마다 `MongoServerSelectionError`의 스택과 `TopologyDescription` 전체(수십 줄)가 찍힌다. Redis처럼 메시지 한 줄로 줄이거나, 장애 구간에서는 한 번만 남기는 방식을 검토한다.
+- `pending` 재시도 관찰성: 로그가 없어서 고아 id 때문에 그 주파수가 최대 10초 멈춘 것을 로그로 알 수 없다. 첫 `pending`에만 debug 또는 log를 남기는 방안이 있다.
