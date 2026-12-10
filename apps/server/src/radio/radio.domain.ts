@@ -4,6 +4,7 @@ import {
   FREQUENCY_MAX,
   FREQUENCY_MIN,
   RadioErrorCode,
+  formatFrequency,
   type RadioListenersPayload,
   type WsError,
 } from '@frequency/contracts';
@@ -45,17 +46,14 @@ export function validateFrequency(input: unknown): FrequencyValidation {
   return { ok: true, frequency };
 }
 
-// Fixed one-decimal string so 108 and 108.0 map to the same key/value.
-export function frequencyToKeyPart(frequency: number): string {
-  return frequency.toFixed(1);
-}
-
 export function socketKey(socketId: string): string {
   return `${SOCKET_KEY_PREFIX}${socketId}`;
 }
 
+// Suffix is contracts' formatFrequency, the same string the TUNE script stores
+// as the socket's value, so the script can rebuild the previous set key from it.
 export function listenersKey(frequency: number): string {
-  return `${LISTENERS_KEY_PREFIX}${frequencyToKeyPart(frequency)}`;
+  return `${LISTENERS_KEY_PREFIX}${formatFrequency(frequency)}`;
 }
 
 export function parseStoredFrequency(value: string | null | undefined): number | null {

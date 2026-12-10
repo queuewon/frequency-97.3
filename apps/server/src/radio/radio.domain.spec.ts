@@ -5,7 +5,6 @@ import {
   RadioErrorCode,
 } from '@frequency/contracts';
 import {
-  frequencyToKeyPart,
   listenersKey,
   normalizeFrequency,
   parseStoredFrequency,
@@ -70,9 +69,9 @@ describe('redis keys', () => {
     expect(listenersKey(88)).toBe('radio:listeners:88.0');
   });
 
-  it('formats the stored frequency the same way as the key suffix', () => {
-    expect(frequencyToKeyPart(108)).toBe('108.0');
-    expect(frequencyToKeyPart(97.3)).toBe('97.3');
+  it('uses formatFrequency, so float noise maps to the same key', () => {
+    expect(listenersKey(97.30000000000001)).toBe('radio:listeners:97.3');
+    expect(listenersKey(0.1 * 3 + 97)).toBe('radio:listeners:97.3');
   });
 });
 

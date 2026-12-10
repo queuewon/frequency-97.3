@@ -1,10 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { RadioListenersPayload, RadioTuneAck } from '@frequency/contracts';
+import {
+  formatFrequency,
+  type RadioListenersPayload,
+  type RadioTuneAck,
+} from '@frequency/contracts';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../infra/redis';
 import {
   LISTENERS_KEY_PREFIX,
-  frequencyToKeyPart,
   listenersKey,
   normalizeFrequency,
   parseStoredFrequency,
@@ -39,7 +42,7 @@ export class RadioService {
       socketKey(socketId),
       listenersKey(next),
       socketId,
-      frequencyToKeyPart(next),
+      formatFrequency(next),
       LISTENERS_KEY_PREFIX,
     );
 
