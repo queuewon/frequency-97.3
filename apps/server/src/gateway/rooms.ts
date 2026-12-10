@@ -9,3 +9,7 @@ export const FREQUENCY_ROOM_PREFIX = 'freq:';
 export function frequencyRoom(frequency: number): string {
   return `${FREQUENCY_ROOM_PREFIX}${formatFrequency(frequency)}`;
 }
+
+export function isFrequencyRoom(room: string): boolean {
+  return room.startsWith(FREQUENCY_ROOM_PREFIX);
+}

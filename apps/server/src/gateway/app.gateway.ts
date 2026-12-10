@@ -23,7 +23,7 @@ import type { Server, Socket } from 'socket.io';
 import { RadioService } from '../radio';
 import { StoryService } from '../story';
 import { isRadioTunePayload, isStorySubmitPayload } from './payload-guards';
-import { frequencyRoom } from './rooms';
+import { frequencyRoom, isFrequencyRoom } from './rooms';
 import { SocketTaskQueue } from './socket-task-queue';
 
 type AppServer = Server<ClientToServerEvents, ServerToClientEvents>;
@@ -62,23 +62,69 @@ export class AppGateway implements OnGatewayDisconnect {
     return this.queue.run(client.id, () => this.tune(client, payload.frequency));
   }
 
+  // After radio.tune succeeds there are two steps:
+  // 1. state change (room move): must match Redis, so a failure is compensated
+  //    by untune() and answered with INTERNAL;
+  // 2. notification (radio:listeners): best effort; Redis and rooms are already
+  //    consistent and the next broadcast corrects the count, so the ack stays ok.
   private async tune(client: AppSocket, requested: number): Promise<RadioTuneAck> {
+    let result: Awaited<ReturnType<RadioService['tune']>>;
     try {
-      const { ack, previousFrequency } = await this.radio.tune(client.id, requested);
-      if (!ack.ok) return ack;
-
-      const frequency = ack.data.frequency;
-      if (previousFrequency !== null && previousFrequency !== frequency) {
-        await client.leave(frequencyRoom(previousFrequency));
-        await this.broadcastListeners(previousFrequency);
-      }
-      // Join before broadcasting so the tuning socket also receives the new count.
-      await client.join(frequencyRoom(frequency));
-      await this.broadcastListeners(frequency);
-      return ack;
+      result = await this.radio.tune(client.id, requested);
     } catch (err) {
       this.logger.error(`radio:tune failed for ${client.id}`, err);
       return INTERNAL_ERROR;
+    }
+    const { ack, previousFrequency } = result;
+    if (!ack.ok) return ack;
+
+    const frequency = ack.data.frequency;
+    const left =
+      previousFrequency !== null && previousFrequency !== frequency ? previousFrequency : null;
+
+    try {
+      if (left !== null) await client.leave(frequencyRoom(left));
+      await client.join(frequencyRoom(frequency));
+    } catch (err) {
+      this.logger.error(`radio:tune room move failed for ${client.id}; untuning`, err);
+      await this.untune(client, left);
+      return INTERNAL_ERROR;
+    }
+
+    if (left !== null) await this.tryBroadcastListeners(left);
+    // Joined above, so the tuning socket also receives the new count.
+    await this.tryBroadcastListeners(frequency);
+    return ack;
+  }
+
+  // Compensation for a failed room move: Redis says the new frequency while the
+  // rooms may still say the old one (or neither). Rolling back with another
+  // radio.tune cannot work when there was no previous frequency (radio reports
+  // first tune and same-frequency re-tune both as null) and needs yet another
+  // room move that may fail. Instead converge on "not tuned" on both sides:
+  // radio.leave plus leaving every frequency room. The client gets INTERNAL and
+  // must tune again; until then story:submit answers STORY_NOT_TUNED.
+  // If radio.leave itself fails, the disconnect handler's leave cleans up later.
+  private async untune(client: AppSocket, left: number | null): Promise<void> {
+    const changed = new Set<number>();
+    if (left !== null) changed.add(left);
+    try {
+      const untuned = await this.radio.leave(client.id);
+      if (untuned !== null) changed.add(untuned);
+    } catch (err) {
+      this.logger.error(`untune: radio.leave failed for ${client.id}`, err);
+    }
+    await this.leaveFrequencyRooms(client);
+    for (const frequency of changed) await this.tryBroadcastListeners(frequency);
+  }
+
+  private async leaveFrequencyRooms(client: AppSocket): Promise<void> {
+    for (const room of [...client.rooms].filter(isFrequencyRoom)) {
+      try {
+        await client.leave(room);
+      } catch (err) {
+        this.logger.error(`untune: leaving ${room} failed for ${client.id}`, err);
+      }
     }
   }
 
@@ -131,6 +177,17 @@ export class AppGateway implements OnGatewayDisconnect {
       if (frequency !== null) await this.broadcastListeners(frequency);
     } catch (err) {
       this.logger.error(`disconnect cleanup failed for ${client.id}`, err);
+    }
+  }
+
+  // Notification only: a failed broadcast is logged and never fails the caller.
+  private async tryBroadcastListeners(frequency: number): Promise<void> {
+    try {
+      await this.broadcastListeners(frequency);
+    } catch (err) {
+      this.logger.warn(
+        `radio:listeners broadcast for ${frequencyRoom(frequency)} failed: ${String(err)}`,
+      );
     }
   }
 

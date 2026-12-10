@@ -28,11 +28,20 @@ function createFakeServer() {
   return { server, emitted };
 }
 
+// Mirrors Socket.IO: every socket starts in its own room; join/leave update rooms.
 function createFakeSocket(id = 'socket-1') {
+  const rooms = new Set<string>([id]);
   return {
     id,
-    join: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
-    leave: jest.fn<Promise<void>, [string]>().mockResolvedValue(undefined),
+    rooms,
+    join: jest.fn<Promise<void>, [string]>((room) => {
+      rooms.add(room);
+      return Promise.resolve();
+    }),
+    leave: jest.fn<Promise<void>, [string]>((room) => {
+      rooms.delete(room);
+      return Promise.resolve();
+    }),
   };
 }
 
@@ -184,6 +193,69 @@ describe('AppGateway', () => {
 
       expect(ack).toMatchObject({ ok: false, error: { code: CommonErrorCode.Internal } });
       expect(emitted).toEqual([]);
+      expect(radio.leave).not.toHaveBeenCalled();
+    });
+
+    it('still acks ok when the radio:listeners broadcast fails', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3, 101.1));
+      radio.getListeners.mockRejectedValue(new Error('redis down'));
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect([...socket.rooms]).toEqual(['socket-1', 'freq:97.3']);
+      // Both rooms are attempted even though the first broadcast failed.
+      expect(radio.getListeners.mock.calls).toEqual([[101.1], [97.3]]);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(radio.leave).not.toHaveBeenCalled();
+    });
+
+    it('untunes and acks INTERNAL when the room move fails', async () => {
+      const socket = createFakeSocket();
+      socket.rooms.add('freq:101.1');
+      radio.tune.mockResolvedValue(tuned(97.3, 101.1));
+      radio.leave.mockResolvedValue(97.3);
+      socket.join.mockRejectedValueOnce(new Error('adapter down'));
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toMatchObject({ ok: false, error: { code: CommonErrorCode.Internal } });
+      expect(radio.leave).toHaveBeenCalledWith('socket-1');
+      expect([...socket.rooms]).toEqual(['socket-1']);
+      // Counts of both affected frequencies are re-broadcast after compensation.
+      expect(emitted.map((e) => e.room).sort()).toEqual(['freq:101.1', 'freq:97.3']);
+    });
+
+    it('untunes with no previous frequency and leaves every frequency room', async () => {
+      const socket = createFakeSocket();
+      // Same-frequency re-tune: radio reports previousFrequency null.
+      socket.rooms.add('freq:97.3');
+      radio.tune.mockResolvedValue(tuned(97.3));
+      radio.leave.mockResolvedValue(97.3);
+      socket.join.mockRejectedValueOnce(new Error('adapter down'));
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toMatchObject({ ok: false, error: { code: CommonErrorCode.Internal } });
+      expect(radio.leave).toHaveBeenCalledWith('socket-1');
+      expect(socket.leave).toHaveBeenCalledWith('freq:97.3');
+      expect([...socket.rooms]).toEqual(['socket-1']);
+    });
+
+    it('still leaves the rooms and acks INTERNAL when compensation radio.leave fails', async () => {
+      const socket = createFakeSocket();
+      socket.rooms.add('freq:101.1');
+      radio.tune.mockResolvedValue(tuned(97.3, 101.1));
+      radio.leave.mockRejectedValue(new Error('redis down'));
+      socket.leave.mockRejectedValueOnce(new Error('adapter down'));
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toMatchObject({ ok: false, error: { code: CommonErrorCode.Internal } });
+      expect(socket.join).not.toHaveBeenCalled();
+      expect([...socket.rooms]).toEqual(['socket-1']);
     });
   });
 
