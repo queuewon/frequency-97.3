@@ -13,6 +13,13 @@ import {
 export const SOCKET_KEY_PREFIX = 'radio:socket:';
 export const LISTENERS_KEY_PREFIX = 'radio:listeners:';
 
+// SCAN MATCH patterns for every volatile radio key. Used by the startup purge,
+// which assumes a single server instance (see radio.cleanup.ts).
+export const RADIO_KEY_PATTERNS: readonly string[] = [
+  `${SOCKET_KEY_PREFIX}*`,
+  `${LISTENERS_KEY_PREFIX}*`,
+];
+
 export type FrequencyValidation =
   { ok: true; frequency: number } | { ok: false; error: WsError<RadioErrorCode | CommonErrorCode> };
 
