@@ -1,7 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import {
-  formatFrequency,
   type StorySubmitAck,
   type StorySubmitPayload,
   type StorySubmittedPayload,
@@ -9,10 +8,9 @@ import {
 import { Model, Types } from 'mongoose';
 import { StoryQueueService } from './story-queue.service';
 import {
+  type ClaimResult,
   isDuplicateKeyError,
-  type OnAirStory,
   type StoredStory,
-  toOnAirStory,
   toSubmitResult,
   toSubmittedPayload,
   validateStorySubmission,
@@ -23,8 +21,6 @@ type SubmitOutcome = { ack: StorySubmitAck; submitted: StorySubmittedPayload | n
 
 @Injectable()
 export class StoryService {
-  private readonly logger = new Logger(StoryService.name);
-
   constructor(
     @InjectModel(Story.name) private readonly stories: Model<Story>,
     private readonly queue: StoryQueueService,
@@ -84,27 +80,51 @@ export class StoryService {
     };
   }
 
-  // Take the next story to air on this frequency: pops ids from the head of
-  // its queue until one has a Mongo document, and returns that story.
-  // Returns null when the queue is empty (or holds only orphaned ids).
-  // An id without a document (the process died between enqueue and insert) is
-  // logged and dropped. Mongo/Redis errors are thrown.
-  // Delivery is at-most-once: the id is popped before the read, so a crash or
-  // a thrown Mongo error after LPOP loses that story.
-  async takeNext(frequency: number): Promise<OnAirStory | null> {
-    for (;;) {
-      const storyId = await this.queue.popFront(frequency);
-      if (storyId === null) return null;
+  // ---- On-air delivery (at-least-once) ----------------------------------
+  // A story moves story:queue:<freq> (head) -> story:onair:<freq> (in-flight
+  // list) when claimed, and leaves the in-flight list only after airedAt is
+  // written to Mongo. A crash between the two leaves the id in-flight with
+  // airedAt set, so recover() puts it back and the next claimNext drops it.
+  // Single-instance assumption: one server owns every queue (see PLAN.md).
 
-      const doc = Types.ObjectId.isValid(storyId)
-        ? await this.stories.findById(storyId).lean<Story>().exec()
-        : null;
-      if (doc) return toOnAirStory(storyId, doc);
+  // Claim the story at the head of this frequency's queue for airing: LMOVE
+  // the head id into the in-flight list, then load its Mongo document.
+  // Returns:
+  // - { kind: 'story', story, queueLength }: story is now in-flight;
+  //   queueLength is what is left in the queue after the move (0 or more).
+  //   The caller must call completeAir(frequency, story.storyId) when it ends.
+  // - { kind: 'empty' }: nothing left to air on this frequency.
+  // - { kind: 'pending', retryAfterMs }: the head id has no document yet but
+  //   its ObjectId is under 10 s old (the submit is probably still inserting),
+  //   so it was moved back to the queue head; call again after retryAfterMs.
+  // Ids that cannot be aired are dropped (warning log) and the next head is
+  // tried within the same call: not an ObjectId, an orphan older than 10 s
+  // (crash leftover), or a document that already has airedAt.
+  // Mongo/Redis errors are thrown; an id already moved stays in-flight and is
+  // returned to the queue by the next recover().
+  claimNext(frequency: number): Promise<ClaimResult> {
+    void frequency;
+    throw new Error('not implemented');
+  }
 
-      this.logger.warn(
-        `Dropped queued story ${storyId} on ${formatFrequency(frequency)}: no document in MongoDB`,
-      );
-    }
+  // Mark a claimed story as aired: set airedAt in Mongo first, then remove the
+  // id from story:onair:<freq>. Returns the frequency's current queue length
+  // (0 or more). Idempotent for an id that is no longer in-flight.
+  // Mongo/Redis errors are thrown; the id then stays in-flight (re-aired after
+  // recover() unless airedAt was already written).
+  completeAir(frequency: number, storyId: string): Promise<{ queueLength: number }> {
+    void frequency;
+    void storyId;
+    throw new Error('not implemented');
+  }
+
+  // Startup recovery: for every story:onair:* list, move its ids back to the
+  // head of the matching queue (keeping their original order), and return the
+  // frequencies whose queue is non-empty afterwards (each once, any order;
+  // [] when there is nothing to air). Called once before any claimNext.
+  // Mongo/Redis errors are thrown.
+  recover(): Promise<number[]> {
+    throw new Error('not implemented');
   }
 
   private async findByRequestId(clientRequestId: string): Promise<StoredStory | null> {

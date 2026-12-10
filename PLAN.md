@@ -187,3 +187,78 @@ gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병�
 - (radio) gateway는 `RadioService`가 지금 계약을 지킨다고 가정한다. `tune`은 `{ ack, previousFrequency }`를 돌려주고(검증 실패는 `ok:false`, 인프라 장애는 throw), `leave`는 멱등이며 떠난 주파수나 `null`을 돌려준다. 바뀌면 알려 주세요. 보상과 disconnect 정리가 `leave`에 의존한다.
 - (story) `StoryService.submit`의 실패 방식(검증은 `ok:false`, 장애는 throw)을 유지해 주세요. gateway는 throw를 `INTERNAL`로 바꾼다.
 - (main) 위쪽 `## gateway` 섹션의 room 규칙 문구(`toFixed(1)`)와 "알려진 한계"(tune 겹침)는 이제 맞지 않는다. 이 하위 섹션 밖이라 수정하지 않았으니 병합할 때 정리해 주세요.
+
+## 5단계 송출
+
+사연 송출(`broadcast:onAir` / `broadcast:ended`)을 story와 broadcast 두 worktree로 나눠 병렬로 만든다. 계약은 `packages/contracts/src/broadcast.ts`.
+
+> **규칙: 각 세션은 아래 자기 하위 섹션만 수정한다.** 체크 표시와 하위 항목 추가도 자기 하위 섹션 안에서만 한다.
+> 범위 밖 파일(다른 모듈, `packages/contracts`, `app.module.ts`, `src/infra/`)의 변경이 필요하면 직접 고치지 말고 자기 하위 섹션의 '요청:'에 적는다.
+> **이번 단계에 한해 gateway의 송출 연결(`gateway/app.gateway.ts`, `app.gateway.spec.ts`)은 broadcast 하위 섹션이 소유한다.** story 세션은 gateway를 건드리지 않는다.
+
+설계 (확정):
+
+- 전달 보장은 at-least-once. 송출할 사연은 `LMOVE`로 `story:queue:<freq>` 머리에서 `story:onair:<freq>`(처리 중 목록)로 옮긴다. 송출이 끝나면 Mongo에 `airedAt`을 기록한 **뒤** 처리 중 목록에서 지운다. 그 사이에 죽어도 `airedAt`이 남아 있으므로 재송출을 건너뛸 수 있다.
+- 기동 시 처리 중 목록에 남은 id는 대기열 맨 앞으로 되돌린다(`recover`).
+- 고아 id(대기열에는 있는데 Mongo 문서가 없음):
+  - ObjectId 생성 시각이 10초 이내면 제출이 아직 저장 중인 것으로 본다. 대기열 맨 앞으로 되돌리고 `pending`으로 알린다(잠시 뒤 재시도).
+  - 10초가 넘었으면 크래시 잔재로 보고 경고 로그 후 버린다.
+  - ObjectId 형식이 아니면 버린다. `airedAt`이 이미 있는 문서도 경고 후 버린다.
+- broadcast 모듈이 스케줄러를 맡는다. 주파수마다 한 번에 한 사연을 송출하고, 끝나면 다음 사연을 꺼낸다.
+  - 시작 계기는 새 사연 제출, tune으로 들어옴, 기동 복구 세 가지다.
+  - 그 주파수 청취자가 0명이면 시작하지 않는다(사연은 대기열에 남는다).
+- "송출 중" 상태와 타이머는 메모리에 둔다(**단일 인스턴스 전제**).
+- broadcast는 Socket.IO를 모른다. gateway가 `subscribe`로 이벤트를 받아 room에 방송한다.
+
+main이 깐 공통 토대 (2026-12-11):
+
+- `StoryService`: `takeNext`를 지우고 `claimNext` / `completeAir` / `recover` 시그니처를 추가했다(몸통은 `not implemented`). `ClaimResult`는 `story.domain.ts`에 두고 `story/index.ts`에서 export한다. `OnAirStory`는 이제 `@frequency/contracts`의 타입을 쓴다.
+- `apps/server/src/broadcast/`: `BroadcastModule`(StoryModule·RadioModule import), `BroadcastService`(`kick`, `getCurrent`, `subscribe`, 라이프사이클 훅), `BroadcastListener`, `broadcast.domain.ts`(`airDurationMs`, `pickVoiceId`) 시그니처.
+  - `kick`은 구현 전까지만 `not implemented`를 throw한다.
+  - 두 라이프사이클 훅은 빈 몸통이다. main 기동과 `AppModule` 테스트가 깨지지 않게 하려는 것이다.
+- `AppModule`과 `GatewayModule`이 `BroadcastModule`을 import한다. `AppGateway`에는 아직 주입하지 않았다.
+- `.env.example`에 `BROADCAST_DURATION_SCALE=1`을 추가했다.
+
+### story
+
+담당: `apps/server/src/story/`: `StoryService.claimNext` / `completeAir` / `recover`
+
+- [ ] Story 스키마에 `airedAt: Date | null` 추가 (기본 `null`)
+- [ ] 처리 중 목록 키 `story:onair:<freq>`는 `story.domain.ts`의 함수로만 만든다 (`formatFrequency` 사용)
+- [ ] `claimNext`: `LMOVE story:queue:<freq> story:onair:<freq> LEFT RIGHT` 다음에 Mongo를 조회한다
+  - 문서 있음 + `airedAt` 없음 → `{ kind: 'story', story, queueLength }`
+  - 10초 이내 고아 → 대기열 맨 앞으로 되돌리고 `{ kind: 'pending', retryAfterMs }`
+  - 10초 넘은 고아, ObjectId 형식 아님, `airedAt` 있음 → 경고 로그 후 처리 중 목록에서 지우고 다음 머리로 넘어간다
+  - 대기열이 비었으면 `{ kind: 'empty' }`
+  - 고아 판정(ObjectId 시각 vs 현재 시각)은 순수 함수로 만든다
+- [ ] `completeAir`: `airedAt` 기록 → 처리 중 목록에서 `LREM` → `{ queueLength }`
+- [ ] `recover`: `story:onair:*`를 SCAN해서 각 id를 대기열 맨 앞으로 되돌린다(원래 순서 유지). 대기열이 비어 있지 않은 주파수 목록을 반환한다
+- [ ] `StoryQueueService.popFront`(LPOP) 정리: 송출 경로에서 더 쓰지 않으면 지운다
+- [ ] 단위 테스트: Redis mock + Mongo model mock (`story.service.spec.ts`, `story.domain.spec.ts`)
+
+요청:
+
+### broadcast
+
+담당: `apps/server/src/broadcast/`, 그리고 이번 단계의 송출 연결이 들어가는 `apps/server/src/gateway/app.gateway.ts`
+
+- [ ] 순수 함수 구현과 테스트 (`broadcast.domain.spec.ts`)
+  - `airDurationMs`: 기본 8초 + 글자당 80ms, 최대 45초를 적용한 뒤 `scale`을 곱한다
+  - `pickVoiceId`: storyId로 결정되는 `0` 이상 `BROADCAST_VOICE_COUNT` 미만 정수
+  - `BROADCAST_DURATION_SCALE` 파싱: 없거나 양수가 아니면 기본 1
+- [ ] 스케줄러 (`BroadcastService`)
+  - 주파수별 송출 상태와 타이머를 메모리에 둔다 (단일 인스턴스 전제를 주석에 적는다)
+  - `kick`: 송출 중이 아니고 청취자(`RadioService.getListeners`)가 1명 이상이면 `claimNext`를 부른다. 0명이면 시작하지 않는다
+  - `story` → `onAir` 알림 → `durationMs` 뒤 `completeAir` → `onEnded` 알림 → 다음 사연 시도
+  - `pending` → `retryAfterMs` 뒤 재시도. `empty` → 송출 없음 상태로 둔다
+  - 장애(throw)는 로그 후 5초 뒤 재시도. `kick`은 호출자에게 throw하지 않는다
+  - 송출 중에 청취자가 0명이 돼도 이번 사연은 끝까지 송출한다
+  - 같은 주파수에 `kick`이 겹쳐도 `claimNext`는 한 번만 진행한다
+  - `onApplicationBootstrap`: `story.recover()` 후 각 주파수에 `kick`. `onModuleDestroy`: 모든 타이머 정리
+- [ ] gateway 연결 (`app.gateway.ts`)
+  - 새 사연 제출에 성공하면(`submitted`가 있을 때) `kick`
+  - tune 성공 후 `kick`. 송출 중이면 그 소켓에만 `broadcast:onAir`(`getCurrent` 페이로드)를 보낸다
+  - `subscribe`로 `onAir`/`onEnded`를 받아 해당 주파수 room에 방송한다 (`frequencyRoom`)
+- [ ] 테스트: 가짜 타이머(`jest.useFakeTimers`)로 스케줄러를 검증하고(StoryService·RadioService mock), gateway 연결은 `app.gateway.spec.ts`에 추가한다
+
+요청:

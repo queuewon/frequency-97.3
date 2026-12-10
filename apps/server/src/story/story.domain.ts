@@ -2,6 +2,7 @@
 import {
   CommonErrorCode,
   formatFrequency,
+  type OnAirStory,
   STORY_CLIENT_REQUEST_ID_MAX_LENGTH,
   STORY_CONTENT_MAX_LENGTH,
   STORY_NICKNAME_MAX_LENGTH,
@@ -31,18 +32,17 @@ export interface StoredStory {
   submittedAt: Date;
 }
 
-// A story taken off the front of a frequency's queue, ready to go on air.
-// Internal to the story module until the on-air WS contract exists; the shape
-// mirrors StorySubmittedPayload plus content.
-export interface OnAirStory {
-  storyId: string;
-  frequency: number;
-  // null means "no nickname".
-  nickname: string | null;
-  content: string;
-  // ISO 8601
-  submittedAt: string;
-}
+// Result of StoryService.claimNext. OnAirStory is the contracts shape
+// (broadcast:onAir payload minus the fields the broadcast module adds).
+export type ClaimResult =
+  // The story is now in-flight (story:onair:<freq>); queueLength is what is
+  // left in that frequency's queue after the claim (0 or more).
+  | { kind: 'story'; story: OnAirStory; queueLength: number }
+  // The queue is empty: nothing to air on this frequency.
+  | { kind: 'empty' }
+  // The head id is a recent orphan (no document, ObjectId under 10 s old),
+  // moved back to the queue head; call claimNext again after retryAfterMs (ms).
+  | { kind: 'pending'; retryAfterMs: number };
 
 const fail = (code: StoryValidationError['code'], message: string): StoryValidationResult => ({
   ok: false,
