@@ -2,6 +2,7 @@ import {
   CommonErrorCode,
   FREQUENCY_MAX,
   RadioErrorCode,
+  StoryErrorCode,
   type StorySubmitResult,
 } from '@frequency/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -370,6 +371,34 @@ describe('submit', () => {
     });
     await flush();
     expect(canRetrySubmit(store.getState())).toBe(true);
+    store.retrySubmit();
+    expect(connection.submitCalls.map((c) => c.payload.clientRequestId)).toEqual(['id-1', 'id-1']);
+  });
+
+  it('on STORY_NOT_TUNED offers retune, then resends with the same clientRequestId', async () => {
+    await tunedIn();
+    store.setDraft({ content: 'hello' });
+    store.submit();
+    connection.lastSubmit().resolve({
+      ok: false,
+      error: { code: StoryErrorCode.NotTuned, message: 'x' },
+    });
+    await flush();
+    let state = store.getState();
+    expect(state.tunedFrequency).toBeNull();
+    expect(state.wantedFrequency).toBe(97.3);
+    expect(needsRetune(state)).toBe(true);
+    expect(canRetrySubmit(state)).toBe(false);
+    expect(submitBlock(state)).toBe('notTuned');
+
+    store.retune();
+    expect(connection.lastTune().payload).toEqual({ frequency: 97.3 });
+    connection.lastTune().resolve(okTune(97.3));
+    await flush();
+    state = store.getState();
+    expect(needsRetune(state)).toBe(false);
+    expect(canRetrySubmit(state)).toBe(true);
+
     store.retrySubmit();
     expect(connection.submitCalls.map((c) => c.payload.clientRequestId)).toEqual(['id-1', 'id-1']);
   });

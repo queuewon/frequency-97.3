@@ -5,6 +5,7 @@ import {
   FREQUENCY_MIN,
   formatFrequency,
   RadioEvent,
+  StoryErrorCode,
   StoryEvent,
 } from '@frequency/contracts';
 import type { ServerEvent } from './connection';
@@ -145,15 +146,25 @@ export function reduce(state: ClientState, action: Action): ClientState {
           submission: { status: 'done', result: ack.data },
         };
       }
-      return {
-        ...state,
-        submission: {
-          status: 'failed',
-          payload: submission.payload,
-          error: ack.error,
-          retryable: ack.error.code === CommonErrorCode.Internal,
-        },
-      };
+      const failed = {
+        status: 'failed',
+        payload: submission.payload,
+        error: ack.error,
+        retryable: ack.error.code === CommonErrorCode.Internal,
+      } as const;
+      if (ack.error.code === StoryErrorCode.NotTuned) {
+        // The server lost this socket's frequency (e.g. its session expired).
+        // Same as a tune INTERNAL: drop the confirmed frequency so "다시 맞추기"
+        // shows, keep wantedFrequency as its target, and keep the submission
+        // retryable so it can be resent with the same clientRequestId after retuning.
+        return {
+          ...state,
+          ...CLEARED_STATION,
+          tunedFrequency: null,
+          submission: { ...failed, retryable: true },
+        };
+      }
+      return { ...state, submission: failed };
     }
 
     case 'submitTimedOut': {

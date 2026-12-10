@@ -1,6 +1,5 @@
 import { formatFrequency } from '@frequency/contracts';
-import type { ClientState, Store } from '../store';
-import { broadcastProgress } from '../store/broadcast-time';
+import { broadcastProgress, type ClientState, type Store } from '../store';
 import type { VoicePlayer } from './voice-player';
 
 // Static when the dial is between stations: offline, tuning, not tuned, or the

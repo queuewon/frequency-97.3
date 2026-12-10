@@ -1,5 +1,7 @@
+import { StoryErrorCode } from '@frequency/contracts';
 import { describe, expect, it } from 'vitest';
 import { acceptsFrequency, normalizeDial, reduce } from './reduce';
+import { canRetrySubmit, needsRetune } from './selectors';
 import { type ClientState, createInitialState } from './state';
 import { ended, listeners, onAir, submitted } from './testing/fixtures';
 
@@ -77,5 +79,31 @@ describe('reduce', () => {
       clientRequestId: 'other',
     });
     expect(next).toBe(state);
+  });
+
+  it('on STORY_NOT_TUNED drops the confirmed frequency and keeps the submission retryable', () => {
+    let state = reduce(tunedTo(97.3), { type: 'serverEvent', event: listeners(97.3, 4) });
+    state = reduce(state, {
+      type: 'submitStarted',
+      payload: { clientRequestId: 'id-0', content: 'x' },
+    });
+    state = reduce(state, {
+      type: 'submitAcked',
+      clientRequestId: 'id-0',
+      ack: { ok: false, error: { code: StoryErrorCode.NotTuned, message: 'x' } },
+      nextClientRequestId: 'id-1',
+    });
+    expect(state.tunedFrequency).toBeNull();
+    expect(state.wantedFrequency).toBe(97.3);
+    expect(state.listeners).toBeNull();
+    expect(state.clientRequestId).toBe('id-0');
+    expect(state.submission).toMatchObject({
+      status: 'failed',
+      retryable: true,
+      payload: { clientRequestId: 'id-0' },
+      error: { code: StoryErrorCode.NotTuned },
+    });
+    expect(needsRetune(state)).toBe(true);
+    expect(canRetrySubmit(state)).toBe(false);
   });
 });
