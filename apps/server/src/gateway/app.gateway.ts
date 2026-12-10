@@ -16,6 +16,7 @@ import {
   StoryErrorCode,
   StoryEvent,
   type StorySubmitAck,
+  type StorySubmitPayload,
   type WsError,
 } from '@frequency/contracts';
 import type { Server, Socket } from 'socket.io';
@@ -23,6 +24,7 @@ import { RadioService } from '../radio';
 import { StoryService } from '../story';
 import { isRadioTunePayload, isStorySubmitPayload } from './payload-guards';
 import { frequencyRoom } from './rooms';
+import { SocketTaskQueue } from './socket-task-queue';
 
 type AppServer = Server<ClientToServerEvents, ServerToClientEvents>;
 type AppSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
@@ -36,6 +38,8 @@ const INTERNAL_ERROR = fail(CommonErrorCode.Internal, 'Internal server error');
 @WebSocketGateway()
 export class AppGateway implements OnGatewayDisconnect {
   private readonly logger = new Logger(AppGateway.name);
+  // tune, submit and disconnect of one socket run one at a time in arrival order.
+  private readonly queue = new SocketTaskQueue();
 
   @WebSocketServer()
   private readonly server!: AppServer;
@@ -55,9 +59,12 @@ export class AppGateway implements OnGatewayDisconnect {
     if (!isRadioTunePayload(payload)) {
       return fail(CommonErrorCode.ValidationFailed, 'frequency must be a finite number');
     }
+    return this.queue.run(client.id, () => this.tune(client, payload.frequency));
+  }
 
+  private async tune(client: AppSocket, requested: number): Promise<RadioTuneAck> {
     try {
-      const { ack, previousFrequency } = await this.radio.tune(client.id, payload.frequency);
+      const { ack, previousFrequency } = await this.radio.tune(client.id, requested);
       if (!ack.ok) return ack;
 
       const frequency = ack.data.frequency;
@@ -88,7 +95,10 @@ export class AppGateway implements OnGatewayDisconnect {
         'clientRequestId and content must be strings; nickname must be a string if present',
       );
     }
+    return this.queue.run(client.id, () => this.submit(client, payload));
+  }
 
+  private async submit(client: AppSocket, payload: StorySubmitPayload): Promise<StorySubmitAck> {
     try {
       // The frequency always comes from the server session, never from the client.
       const frequency = await this.radio.getFrequency(client.id);
@@ -109,7 +119,13 @@ export class AppGateway implements OnGatewayDisconnect {
 
   // Leave the tuned frequency and broadcast its updated radio:listeners.
   // Socket.IO removes the socket from its rooms on disconnect by itself.
-  async handleDisconnect(client: AppSocket): Promise<void> {
+  // Queued behind the socket's in-flight tasks, so a late tune cannot re-add the
+  // closed socket to the Redis listener set after this leave.
+  handleDisconnect(client: AppSocket): Promise<void> {
+    return this.queue.run(client.id, () => this.disconnect(client));
+  }
+
+  private async disconnect(client: AppSocket): Promise<void> {
     try {
       const frequency = await this.radio.leave(client.id);
       if (frequency !== null) await this.broadcastListeners(frequency);

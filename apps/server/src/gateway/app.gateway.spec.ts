@@ -38,6 +38,23 @@ function createFakeSocket(id = 'socket-1') {
 
 const asSocket = (s: ReturnType<typeof createFakeSocket>) => s as unknown as Socket;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+// Let every already-settled promise callback run.
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+type TuneResult = Awaited<ReturnType<RadioService['tune']>>;
+const tuned = (frequency: number, previousFrequency: number | null = null): TuneResult => ({
+  ack: { ok: true, data: { frequency } },
+  previousFrequency,
+});
+
 describe('AppGateway', () => {
   let gateway: AppGateway;
   let emitted: Emitted[];
@@ -263,6 +280,98 @@ describe('AppGateway', () => {
       const ack = await gateway.handleSubmit(asSocket(createFakeSocket()), payload);
 
       expect(ack).toMatchObject({ ok: false, error: { code: CommonErrorCode.Internal } });
+    });
+  });
+
+  describe('per-socket serialization', () => {
+    it('handles two concurrent tunes of one socket in arrival order', async () => {
+      const socket = createFakeSocket();
+      const firstTune = deferred<TuneResult>();
+      radio.tune.mockReturnValueOnce(firstTune.promise).mockResolvedValueOnce(tuned(101.1, 97.3));
+
+      const first = gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+      const second = gateway.handleTune(asSocket(socket), { frequency: 101.1 });
+      await flush();
+
+      // The second tune must not reach the radio service while the first is in flight.
+      expect(radio.tune).toHaveBeenCalledTimes(1);
+
+      firstTune.resolve(tuned(97.3));
+      await expect(first).resolves.toEqual({ ok: true, data: { frequency: 97.3 } });
+      await expect(second).resolves.toEqual({ ok: true, data: { frequency: 101.1 } });
+
+      expect(radio.tune.mock.calls).toEqual([
+        ['socket-1', 97.3],
+        ['socket-1', 101.1],
+      ]);
+      expect(socket.join.mock.calls).toEqual([['freq:97.3'], ['freq:101.1']]);
+      expect(socket.leave.mock.calls).toEqual([['freq:97.3']]);
+    });
+
+    it('runs the disconnect leave after an in-flight tune finishes', async () => {
+      const socket = createFakeSocket();
+      const pendingTune = deferred<TuneResult>();
+      radio.tune.mockReturnValueOnce(pendingTune.promise);
+      radio.leave.mockResolvedValue(97.3);
+
+      const tune = gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+      const disconnect = gateway.handleDisconnect(asSocket(socket));
+      await flush();
+      expect(radio.leave).not.toHaveBeenCalled();
+
+      pendingTune.resolve(tuned(97.3));
+      await Promise.all([tune, disconnect]);
+
+      expect(radio.leave).toHaveBeenCalledWith('socket-1');
+      expect(radio.leave.mock.invocationCallOrder[0]).toBeGreaterThan(
+        socket.join.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('runs the next task after a previous task throws', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockRejectedValueOnce(new Error('redis down'));
+      radio.getFrequency.mockResolvedValue(null);
+
+      const tune = gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+      const submit = gateway.handleSubmit(asSocket(socket), {
+        clientRequestId: 'req-1',
+        content: 'hello',
+      });
+
+      await expect(tune).resolves.toMatchObject({ error: { code: CommonErrorCode.Internal } });
+      await expect(submit).resolves.toMatchObject({ error: { code: StoryErrorCode.NotTuned } });
+    });
+
+    it('does not make different sockets wait for each other', async () => {
+      const blocked = createFakeSocket('socket-1');
+      const other = createFakeSocket('socket-2');
+      const pendingTune = deferred<TuneResult>();
+      radio.tune.mockReturnValueOnce(pendingTune.promise).mockResolvedValueOnce(tuned(101.1));
+
+      const first = gateway.handleTune(asSocket(blocked), { frequency: 97.3 });
+      await flush();
+
+      await expect(gateway.handleTune(asSocket(other), { frequency: 101.1 })).resolves.toEqual({
+        ok: true,
+        data: { frequency: 101.1 },
+      });
+      expect(blocked.join).not.toHaveBeenCalled();
+
+      pendingTune.resolve(tuned(97.3));
+      await first;
+    });
+
+    it('forgets the socket queue after disconnect', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      radio.leave.mockResolvedValue(97.3);
+
+      void gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+      await gateway.handleDisconnect(asSocket(socket));
+      await flush();
+
+      expect((gateway as unknown as { queue: { size: number } }).queue.size).toBe(0);
     });
   });
 
