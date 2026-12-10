@@ -105,3 +105,15 @@ room 이름 규칙:
 ## event / admin
 
 이번 단계에서는 변경 없음.
+
+## 후속 작업
+
+gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목. MVP 범위 안에서 필요할 때 처리한다.
+
+- [ ] Redis 휘발성 키 TTL·재시작 정리: `radio:socket:*`, `radio:listeners:*`에 TTL이 없어 서버가 비정상 종료되면 끊긴 소켓이 청취자 수에 남는다. 기동 시 정리하거나 TTL+갱신 방식을 정한다.
+- [ ] `toFixed(1)` 공용 함수화: gateway `frequencyRoom`, radio `frequencyToKeyPart`, story 대기열 키가 각자 `toFixed(1)`을 쓴다. 주파수 문자열 표기를 contracts 한 곳으로 모은다.
+- [ ] 대기열–Mongo 불일치: story는 Redis 대기열에 먼저 넣고 Mongo에 저장한다. 그 사이 프로세스가 죽으면 문서 없는 storyId가 대기열에 남는다. 송출 시 Mongo에 없는 id는 건너뛰고 대기열에서 제거한다.
+- [ ] `enableShutdownHooks`: `main.ts`에서 켜서 종료 시 Redis/Mongo 연결을 정리하고 소켓 정리가 돌게 한다.
+- [ ] `nickname: null` 정책: story 도메인은 `null`을 닉네임 없음으로 받지만 gateway 타입 가드는 `VALIDATION_FAILED`로 거절한다. 계약(`nickname?: string`)에 맞춰 한쪽으로 통일하고 클라이언트는 빈 닉네임이면 필드를 생략한다.
+- [ ] tune 부분 실패: `radio.tune`이 Redis를 바꾼 뒤 room 이동·방송이 실패하면 ack는 `INTERNAL`인데 Redis에는 새 주파수가 남는다. 연속 tune 겹침과 함께 소켓별 직렬화나 보상 처리를 검토한다.
+- [ ] `clientRequestId` 길이 제한: 지금은 빈 문자열만 거절한다. 최대 길이 상수를 contracts에 두고 story 검증에서 확인한다.
