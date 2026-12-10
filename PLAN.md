@@ -92,13 +92,40 @@ room 이름 규칙:
 
 요청: 없음 (서비스 시그니처·contracts·app.module·infra 변경 불필요)
 
-## client
+## 6단계 클라이언트
 
-담당: `apps/client/src/`
+담당: `apps/client/` (이번 단계 한정). 서버, contracts, 다른 앱은 수정하지 않는다. 필요하면 아래 `요청:`에 적는다.
 
-- [ ] store: 소켓 연결, ack·room 이벤트를 상태로 반영
-- [ ] renderer: store 상태만 구독 (소켓 직접 사용 금지)
-- [ ] 입력 길이를 contracts 상수(`STORY_CONTENT_MAX_LENGTH`, `STORY_NICKNAME_MAX_LENGTH`)로 제한
+### 확정 설계
+
+- 구조: `src/store/`(상태·소켓. DOM과 `window` 사용 금지 → Node에서 테스트하고, 나중에 Electron/Canvas 렌더러에서도 재사용), `src/ui/`(DOM 렌더러. store 상태만 구독하고 store 명령만 호출, 소켓 직접 사용 금지), `src/audio/`(소리), `src/main.ts`(배선만).
+- 상태 전이는 순수 함수 `reduce(state, action)`로 한다. 소켓 이벤트·ack·타이머는 action으로 바꿔 dispatch한다.
+- 이벤트 수용 규칙: 서버는 tune ack보다 먼저 그 소켓에 `radio:listeners`와 (송출 중이면) `broadcast:onAir`를 보낸다. 그래서 "확정 주파수"만 믿으면 이 이벤트를 버리게 된다. tune 대기 중에는 마지막으로 요청한 주파수, 아니면 확정 주파수와 같은 frequency의 이벤트만 반영하고(`formatFrequency`로 비교) 나머지는 버린다.
+- tune을 시작하면 즉시 이전 주파수의 onAir, 청취자 수, 대기열 길이를 비운다(주파수를 바꾸면 이전 주파수의 `broadcast:ended`는 오지 않는다).
+- tune 결과: 요청마다 순번을 붙이고 마지막 요청의 ack만 반영한다.
+  - ok: 확정 주파수 = ack의 frequency.
+  - `INTERNAL`: 서버가 "주파수 없음"으로 되돌렸으므로 확정 주파수 null + "다시 맞추기" 표시.
+  - 그 밖의 에러(범위 밖 등): 서버는 이전 주파수에 그대로 있으므로 마지막 확정 주파수로 다시 tune해서 서버와 맞춘다(onAir도 다시 받는다).
+- 다이얼: 화면 값(dial)과 서버 확정 값을 분리한다. 다이얼 값은 `FREQUENCY_MIN`~`FREQUENCY_MAX`로 clamp하고 `FREQUENCY_STEP` 단위로 움직인다. 조작이 200ms 멈추면 tune한다(debounce). tune마다 서버가 Redis·room·listeners 방송을 하므로 드래그 중 매 칸 tune하면 낭비다.
+- 재접속: Socket.IO 자동 재접속 뒤에는 소켓 id가 바뀌어 서버가 이 클라이언트의 주파수를 모른다. connect 때 마지막 확정(또는 요청) 주파수가 있으면 다시 tune한다. 끊기면 onAir·청취자 수·대기열 길이를 비우고 제출을 막는다.
+- 사연 제출: `clientRequestId = crypto.randomUUID()`. 실패(`INTERNAL`, 5초 timeout)한 제출을 다시 보낼 때는 같은 id를 써서 서버 멱등 처리를 받는다. 성공하면 입력을 비우고 다음 제출용 새 id를 만든다. 닉네임은 trim 후 비면 필드를 생략한다(null 금지). 길이는 `STORY_CONTENT_MAX_LENGTH`, `STORY_NICKNAME_MAX_LENGTH`로 막고 남은 글자 수를 표시한다. 확정 주파수가 없거나 끊겼으면 제출 버튼을 비활성화한다.
+- 송출 표시: 남은 시간 = `startedAt + durationMs − now`, 0~`durationMs`로 clamp한다(클라이언트와 서버 시계가 다르면 어긋날 수 있다는 한계를 주석에 적는다). 시각 계산은 렌더러가 now로 하고 store 상태에는 now를 넣지 않는다. 본문은 경과 비율만큼 타자 효과로 보여 줘서 중간 입장자도 같은 위치에서 본다. `broadcast:ended`는 storyId가 지금 onAir와 같을 때만 비운다. 닉네임 null은 '익명'.
+- 소리: 브라우저 자동재생 정책 때문에 첫 클릭("전원 ON") 전에는 AudioContext를 시작할 수 없다. `VoicePlayer` 인터페이스(송출 시작: voiceId, 시작 오프셋, 남은 길이 / 정지 / 주파수 사이 잡음 켜고 끄기)를 두고, 지금은 음성 파일이 없으니 Web Audio로 voiceId(0~`BROADCAST_VOICE_COUNT`-1)마다 다른 음색을 합성한다. 나중에 `public/voices/voice-<n>.mp3` 구현으로 바꿔도 인터페이스는 그대로다.
+- 화면: 픽셀 느낌은 CSS만으로(외부 폰트·이미지·CDN 없음). 연결 상태, 다이얼(◀ ▶ 0.1 단위, 키보드 ← →, 슬라이더), 확정 주파수(`formatFrequency`), 청취자 수, 대기열 길이, ON AIR 패널(닉네임, 본문, 남은 시간 막대), 사연 입력, 최근 접수 알림(`story:submitted` 최근 3개, 본문 없음). 프레임워크 없이 바닐라 TS.
+
+### store
+
+- [ ] `ClientState`, `Action` 타입과 `reduce` 순수 함수
+- [ ] `createStore`: `getState` / `subscribe`(해제 함수 반환) / 명령(`tune`, `submit`, `retrySubmit` 등)
+- [ ] 소켓 연결 계층: `Socket<ServerToClientEvents, ClientToServerEvents>`, `io()`는 같은 출처, `emitWithAck` + timeout 5초, 이벤트 → action
+- [ ] 테스트(Vitest): 이벤트 수용 규칙(ack 전 onAir 수용, 다른 주파수 이벤트 버림), 오래된 ack 무시, `INTERNAL`, 그 밖의 에러 시 재tune, tune 시 onAir 비움, ended storyId 일치, 재접속 시 재tune, 제출 재시도 시 같은 id, 닉네임 생략, debounce(가짜 타이머)
+
+### ui / audio
+
+- [ ] 렌더러: 상태 → DOM, 바뀐 부분만 갱신(매번 innerHTML 전체 교체 금지: 입력 중인 텍스트·포커스가 날아감)
+- [ ] 다이얼, ON AIR 패널(남은 시간·타자 효과는 `requestAnimationFrame`), 제출 폼, 접수 알림
+- [ ] `VoicePlayer`(Web Audio 합성), "전원 ON" 전에는 소리 없음
+- [ ] `main.ts` 배선
 
 요청:
 
