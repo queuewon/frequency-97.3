@@ -223,20 +223,28 @@ main이 깐 공통 토대 (2026-12-11):
 
 담당: `apps/server/src/story/`: `StoryService.claimNext` / `completeAir` / `recover`
 
-- [ ] Story 스키마에 `airedAt: Date | null` 추가 (기본 `null`)
-- [ ] 처리 중 목록 키 `story:onair:<freq>`는 `story.domain.ts`의 함수로만 만든다 (`formatFrequency` 사용)
-- [ ] `claimNext`: `LMOVE story:queue:<freq> story:onair:<freq> LEFT RIGHT` 다음에 Mongo를 조회한다
+- [x] Story 스키마에 `airedAt: Date | null` 추가 (기본 `null`)
+- [x] 처리 중 목록 키 `story:onair:<freq>`는 `story.domain.ts`의 함수로만 만든다 (`formatFrequency` 사용)
+  - `storyOnAirKey`, SCAN 패턴 `STORY_ONAIR_KEY_PATTERN`, 역변환 `frequencyFromOnAirKey`(다시 `storyOnAirKey`로 만들어 같은 키일 때만 인정)
+- [x] `claimNext`: `LMOVE story:queue:<freq> story:onair:<freq> LEFT RIGHT` 다음에 Mongo를 조회한다
   - 문서 있음 + `airedAt` 없음 → `{ kind: 'story', story, queueLength }`
-  - 10초 이내 고아 → 대기열 맨 앞으로 되돌리고 `{ kind: 'pending', retryAfterMs }`
+  - 10초 이내 고아 → 대기열 맨 앞으로 되돌리고 `{ kind: 'pending', retryAfterMs }` (`retryAfterMs`는 고정 500ms)
   - 10초 넘은 고아, ObjectId 형식 아님, `airedAt` 있음 → 경고 로그 후 처리 중 목록에서 지우고 다음 머리로 넘어간다
   - 대기열이 비었으면 `{ kind: 'empty' }`
-  - 고아 판정(ObjectId 시각 vs 현재 시각)은 순수 함수로 만든다
-- [ ] `completeAir`: `airedAt` 기록 → 처리 중 목록에서 `LREM` → `{ queueLength }`
-- [ ] `recover`: `story:onair:*`를 SCAN해서 각 id를 대기열 맨 앞으로 되돌린다(원래 순서 유지). 대기열이 비어 있지 않은 주파수 목록을 반환한다
-- [ ] `StoryQueueService.popFront`(LPOP) 정리: 송출 경로에서 더 쓰지 않으면 지운다
-- [ ] 단위 테스트: Redis mock + Mongo model mock (`story.service.spec.ts`, `story.domain.spec.ts`)
+  - 고아 판정(ObjectId 시각 vs 현재 시각)은 순수 함수로 만든다 (`classifyOrphan(storyId, now)`)
+  - Mongo/Redis 장애는 throw한다. 그때 LMOVE된 id는 처리 중 목록에 남고, 다음 `recover`가 되돌린다
+- [x] `completeAir`: `airedAt` 기록 → 처리 중 목록에서 `LREM` → `{ queueLength }` (문서가 없어도 `LREM`은 한다)
+- [x] `recover`: `story:onair:*`를 SCAN해서 각 id를 대기열 맨 앞으로 되돌린다(원래 순서 유지). 대기열이 비어 있지 않은 주파수 목록을 반환한다
+  - 반환 대상은 처리 중 목록이 있던 주파수 중 되돌린 뒤 대기열 길이가 0보다 큰 것. 처리 중 목록 없이 대기열만 남은 주파수는 반환하지 않는다(그 주파수는 tune 때의 `kick`으로 시작된다)
+- [x] `StoryQueueService.popFront`(LPOP) 정리: 송출 경로에서 더 쓰지 않으면 지운다 (지웠다)
+- [x] 단위 테스트: Redis mock + Mongo model mock (`story.service.spec.ts`, `story.domain.spec.ts`, `story-queue.service.spec.ts`)
+- [ ] 통합 확인 (실제 Redis, mock으로는 증명되지 않음)
+  - `LMOVE` 빈 목록에서 nil → `claimHead`가 `null`을 돌려주는지
+  - `returnToQueueHead`의 Lua 스크립트: 처리 중 목록에서 그 id만 빠지고 대기열 맨 앞에 들어가는지, 처리 중이 아닌 id는 대기열에 넣지 않는지
+  - `restoreInFlight`: 처리 중 `[a, b, c]` + 대기열 `[x]` → 대기열 `[a, b, c, x]`
+  - `story:onair:*` SCAN이 여러 페이지에 걸쳐도 키를 모두 찾는지
 
-요청:
+요청: 없음
 
 ### broadcast
 
