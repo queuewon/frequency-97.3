@@ -4,6 +4,7 @@ import {
   FREQUENCY_MAX,
   FREQUENCY_MIN,
   RadioErrorCode,
+  formatFrequency,
   type RadioListenersPayload,
   type WsError,
 } from '@frequency/contracts';
@@ -11,6 +12,13 @@ import {
 // Redis key prefixes owned by the radio module.
 export const SOCKET_KEY_PREFIX = 'radio:socket:';
 export const LISTENERS_KEY_PREFIX = 'radio:listeners:';
+
+// SCAN MATCH patterns for every volatile radio key. Used by the startup purge,
+// which assumes a single server instance (see radio.cleanup.ts).
+export const RADIO_KEY_PATTERNS: readonly string[] = [
+  `${SOCKET_KEY_PREFIX}*`,
+  `${LISTENERS_KEY_PREFIX}*`,
+];
 
 export type FrequencyValidation =
   { ok: true; frequency: number } | { ok: false; error: WsError<RadioErrorCode | CommonErrorCode> };
@@ -45,17 +53,14 @@ export function validateFrequency(input: unknown): FrequencyValidation {
   return { ok: true, frequency };
 }
 
-// Fixed one-decimal string so 108 and 108.0 map to the same key/value.
-export function frequencyToKeyPart(frequency: number): string {
-  return frequency.toFixed(1);
-}
-
 export function socketKey(socketId: string): string {
   return `${SOCKET_KEY_PREFIX}${socketId}`;
 }
 
+// Suffix is contracts' formatFrequency, the same string the TUNE script stores
+// as the socket's value, so the script can rebuild the previous set key from it.
 export function listenersKey(frequency: number): string {
-  return `${LISTENERS_KEY_PREFIX}${frequencyToKeyPart(frequency)}`;
+  return `${LISTENERS_KEY_PREFIX}${formatFrequency(frequency)}`;
 }
 
 export function parseStoredFrequency(value: string | null | undefined): number | null {

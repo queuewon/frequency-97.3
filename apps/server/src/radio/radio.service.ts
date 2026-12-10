@@ -1,10 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { RadioListenersPayload, RadioTuneAck } from '@frequency/contracts';
+import {
+  formatFrequency,
+  type RadioListenersPayload,
+  type RadioTuneAck,
+} from '@frequency/contracts';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../infra/redis';
 import {
   LISTENERS_KEY_PREFIX,
-  frequencyToKeyPart,
   listenersKey,
   normalizeFrequency,
   parseStoredFrequency,
@@ -20,9 +23,14 @@ export class RadioService {
   constructor(@Inject(REDIS_CLIENT) private readonly redis: Redis) {}
 
   // Normalize + range-check the frequency, then move the socket's session and
-  // listener-set membership to it. previousFrequency is the frequency the socket
-  // left (null if it was not tuned or the tune failed), so the gateway can leave
-  // that room and rebroadcast its listener count.
+  // listener-set membership to it in one Lua call.
+  // Returns { ack, previousFrequency }:
+  // - ack: ok:true with the normalized frequency, or ok:false
+  //   (RADIO_FREQUENCY_OUT_OF_RANGE / VALIDATION_FAILED) without touching Redis.
+  // - previousFrequency: the frequency the socket left, so the gateway can leave
+  //   that room and rebroadcast its count. null = nothing was left (first tune,
+  //   same-frequency re-tune, or validation failure).
+  // Throws on Redis errors (the gateway maps them to an INTERNAL ack).
   async tune(
     socketId: string,
     frequency: number,
@@ -39,7 +47,7 @@ export class RadioService {
       socketKey(socketId),
       listenersKey(next),
       socketId,
-      frequencyToKeyPart(next),
+      formatFrequency(next),
       LISTENERS_KEY_PREFIX,
     );
 
@@ -49,13 +57,16 @@ export class RadioService {
     };
   }
 
-  // The socket's currently tuned frequency, or null if not tuned.
+  // Returns the socket's currently tuned frequency (normalized MHz).
+  // null = the socket is not tuned (or the stored value is unreadable).
+  // Throws on Redis errors.
   async getFrequency(socketId: string): Promise<number | null> {
     return parseStoredFrequency(await this.redis.get(socketKey(socketId)));
   }
 
-  // Disconnect cleanup: drop the socket's session and listener membership.
-  // Returns the frequency it left, or null if it was not tuned.
+  // Disconnect cleanup: drop the socket's session and listener membership
+  // atomically. Returns the frequency it left; null = it was not tuned.
+  // Throws on Redis errors.
   async leave(socketId: string): Promise<number | null> {
     const stored = await this.redis.eval(
       LEAVE_SCRIPT,
@@ -67,7 +78,8 @@ export class RadioService {
     return toStoredFrequency(stored);
   }
 
-  // Current listener count for a frequency (payload for radio:listeners).
+  // Returns { frequency (normalized), count } for radio:listeners. count is 0
+  // for a frequency nobody listens to. Does not range-check. Throws on Redis errors.
   async getListeners(frequency: number): Promise<RadioListenersPayload> {
     const normalized = normalizeFrequency(frequency);
     const count = await this.redis.scard(listenersKey(normalized));
