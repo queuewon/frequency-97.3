@@ -25,6 +25,12 @@ export class Story {
 
   @Prop({ type: Date, required: true })
   submittedAt!: Date;
+
+  // Set by StoryService.completeAir when the story finished airing; null until
+  // then. Documents written before this field existed read it as undefined,
+  // which is treated the same as null.
+  @Prop({ type: Date, default: null })
+  airedAt!: Date | null;
 }
 
 export type StoryDocument = HydratedDocument<Story>;

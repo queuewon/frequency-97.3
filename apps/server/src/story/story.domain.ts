@@ -107,11 +107,65 @@ export function validateStorySubmission(payload: unknown): StoryValidationResult
   };
 }
 
-// Redis list holding queued story ids for one frequency (FIFO: RPUSH / LPOP).
+// Redis list holding queued story ids for one frequency (FIFO: RPUSH at the
+// tail, claimed from the head with LMOVE into storyOnAirKey).
 // The frequency part comes from contracts' formatFrequency, so it matches
 // room names and radio keys for the same frequency.
 export function storyQueueKey(frequency: number): string {
   return `story:queue:${formatFrequency(frequency)}`;
+}
+
+// Redis list of claimed (in-flight) story ids for one frequency: an id moves
+// here from the queue head on claim and is removed after airedAt is written.
+// Same frequency formatting as storyQueueKey.
+export function storyOnAirKey(frequency: number): string {
+  return `story:onair:${formatFrequency(frequency)}`;
+}
+
+// SCAN MATCH pattern for every in-flight list (startup recovery).
+export const STORY_ONAIR_KEY_PATTERN = 'story:onair:*';
+
+// Frequency of an in-flight key found by SCAN, or null when the key is not one
+// that storyOnAirKey would build (e.g. 'story:onair:97.30' or a foreign key).
+// The round trip guarantees that keys rebuilt from the result are the same key.
+export function frequencyFromOnAirKey(key: string): number | null {
+  const prefix = 'story:onair:';
+  if (!key.startsWith(prefix)) return null;
+  const frequency = Number(key.slice(prefix.length));
+  if (!Number.isFinite(frequency)) return null;
+  return storyOnAirKey(frequency) === key ? frequency : null;
+}
+
+// A queued id without a Mongo document whose ObjectId is younger than this is
+// treated as a submit still inserting (submit enqueues before it inserts).
+// ObjectId time has 1 s resolution, so the effective window is 9-10 s.
+export const ORPHAN_GRACE_MS = 10_000;
+
+// retryAfterMs for { kind: 'pending' }. Fixed rather than "time left in the
+// grace window": the submit's insert normally lands within milliseconds, so a
+// short fixed wait picks the story up promptly, and an id that never gets a
+// document costs at most ORPHAN_GRACE_MS / 500 = 20 cheap retries before it
+// turns stale and is dropped.
+export const PENDING_RETRY_AFTER_MS = 500;
+
+export type OrphanVerdict =
+  // Not a 24-hex ObjectId: can never have a document; drop it.
+  | 'invalid'
+  // ObjectId created within ORPHAN_GRACE_MS of now: the insert may still land.
+  | 'recent'
+  // Older than that: a crash leftover; drop it.
+  | 'stale';
+
+const OBJECT_ID_HEX = /^[0-9a-f]{24}$/i;
+
+// Classify a queued id by its ObjectId creation time (first 4 bytes, Unix
+// seconds) against now (ms). Pure: callers pass now so tests can fix the clock.
+// Also used before the Mongo lookup to reject ids that are not ObjectIds.
+// A timestamp ahead of now (clock skew) counts as recent within the same window.
+export function classifyOrphan(storyId: string, now: number): OrphanVerdict {
+  if (!OBJECT_ID_HEX.test(storyId)) return 'invalid';
+  const createdAtMs = parseInt(storyId.slice(0, 8), 16) * 1000;
+  return Math.abs(now - createdAtMs) <= ORPHAN_GRACE_MS ? 'recent' : 'stale';
 }
 
 export function toSubmitResult(story: StoredStory, duplicate: boolean): StorySubmitResult {
