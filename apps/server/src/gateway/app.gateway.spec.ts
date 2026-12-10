@@ -1,6 +1,8 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
+  BroadcastEvent,
+  type BroadcastOnAirPayload,
   CommonErrorCode,
   RadioErrorCode,
   RadioEvent,
@@ -9,6 +11,7 @@ import {
   type StorySubmittedPayload,
 } from '@frequency/contracts';
 import type { Socket } from 'socket.io';
+import { type BroadcastListener, BroadcastService } from '../broadcast';
 import { RadioService } from '../radio';
 import { StoryService } from '../story';
 import { AppGateway } from './app.gateway';
@@ -34,6 +37,8 @@ function createFakeSocket(id = 'socket-1') {
   return {
     id,
     rooms,
+    // Direct emit to this socket only (not a room broadcast).
+    emit: jest.fn<boolean, [string, unknown]>(() => true),
     join: jest.fn<Promise<void>, [string]>((room) => {
       rooms.add(room);
       return Promise.resolve();
@@ -82,6 +87,12 @@ describe('AppGateway', () => {
   const story = {
     submit: jest.fn<ReturnType<StoryService['submit']>, Parameters<StoryService['submit']>>(),
   };
+  const unsubscribe = jest.fn<void, []>();
+  const broadcast = {
+    kick: jest.fn<void, [number]>(),
+    getCurrent: jest.fn<BroadcastOnAirPayload | null, [number]>(),
+    subscribe: jest.fn<() => void, [BroadcastListener]>(),
+  };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -89,12 +100,15 @@ describe('AppGateway', () => {
     radio.getListeners.mockImplementation((frequency) =>
       Promise.resolve({ frequency, count: frequency === 97.3 ? 2 : 0 }),
     );
+    broadcast.getCurrent.mockReturnValue(null);
+    broadcast.subscribe.mockReturnValue(unsubscribe);
 
     const moduleRef = await Test.createTestingModule({
       providers: [
         AppGateway,
         { provide: RadioService, useValue: radio },
         { provide: StoryService, useValue: story },
+        { provide: BroadcastService, useValue: broadcast },
       ],
     }).compile();
 
@@ -472,6 +486,178 @@ describe('AppGateway', () => {
       radio.leave.mockRejectedValue(new Error('redis down'));
 
       await expect(gateway.handleDisconnect(asSocket(createFakeSocket()))).resolves.toBeUndefined();
+    });
+  });
+
+  describe('broadcast wiring', () => {
+    const onAir: BroadcastOnAirPayload = {
+      storyId: 'story-1',
+      frequency: 97.3,
+      nickname: 'kw',
+      content: 'hello',
+      submittedAt: '2026-12-10T00:00:00.000Z',
+      startedAt: '2026-12-10T00:00:05.000Z',
+      durationMs: 8400,
+      voiceId: 2,
+      queueLength: 1,
+    };
+
+    const subscribedListener = (): BroadcastListener => {
+      gateway.onModuleInit();
+      expect(broadcast.subscribe).toHaveBeenCalledTimes(1);
+      return broadcast.subscribe.mock.calls[0][0];
+    };
+
+    it('relays onAir and onEnded to the frequency room', () => {
+      const listener = subscribedListener();
+
+      listener.onAir(onAir);
+      listener.onEnded({ storyId: 'story-1', frequency: 97.3, queueLength: 0 });
+
+      expect(emitted).toEqual([
+        { room: 'freq:97.3', event: BroadcastEvent.OnAir, payload: onAir },
+        {
+          room: 'freq:97.3',
+          event: BroadcastEvent.Ended,
+          payload: { storyId: 'story-1', frequency: 97.3, queueLength: 0 },
+        },
+      ]);
+    });
+
+    it('unsubscribes on module destroy', () => {
+      gateway.onModuleInit();
+      gateway.onModuleDestroy();
+      gateway.onModuleDestroy();
+
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it('kicks after a new story is submitted', async () => {
+      radio.getFrequency.mockResolvedValue(97.3);
+      const okAck = {
+        ok: true as const,
+        data: { storyId: 'story-1', frequency: 97.3, queuePosition: 1, duplicate: false },
+      };
+      story.submit.mockResolvedValue({
+        ack: okAck,
+        submitted: {
+          storyId: 'story-1',
+          frequency: 97.3,
+          nickname: null,
+          queueLength: 1,
+          submittedAt: '2026-12-10T00:00:00.000Z',
+        },
+      });
+
+      const ack = await gateway.handleSubmit(asSocket(createFakeSocket()), {
+        clientRequestId: 'req-1',
+        content: 'hello',
+      });
+
+      expect(ack).toEqual(okAck);
+      expect(broadcast.kick).toHaveBeenCalledWith(97.3);
+    });
+
+    it('does not kick on a duplicate or rejected submit', async () => {
+      radio.getFrequency.mockResolvedValue(97.3);
+      story.submit.mockResolvedValue({
+        ack: { ok: false, error: { code: StoryErrorCode.ContentEmpty, message: 'empty' } },
+        submitted: null,
+      });
+
+      await gateway.handleSubmit(asSocket(createFakeSocket()), {
+        clientRequestId: 'req-1',
+        content: ' ',
+      });
+
+      expect(broadcast.kick).not.toHaveBeenCalled();
+    });
+
+    it('still acks ok when kick throws after submit', async () => {
+      radio.getFrequency.mockResolvedValue(97.3);
+      const okAck = {
+        ok: true as const,
+        data: { storyId: 'story-1', frequency: 97.3, queuePosition: 1, duplicate: false },
+      };
+      story.submit.mockResolvedValue({
+        ack: okAck,
+        submitted: {
+          storyId: 'story-1',
+          frequency: 97.3,
+          nickname: null,
+          queueLength: 1,
+          submittedAt: '2026-12-10T00:00:00.000Z',
+        },
+      });
+      broadcast.kick.mockImplementation(() => {
+        throw new Error('scheduler bug');
+      });
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const ack = await gateway.handleSubmit(asSocket(createFakeSocket()), {
+        clientRequestId: 'req-1',
+        content: 'hello',
+      });
+
+      expect(ack).toEqual(okAck);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('kicks after a successful tune and sends nothing when nothing is on air', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3, 101.1));
+
+      await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(broadcast.getCurrent).toHaveBeenCalledWith(97.3);
+      expect(broadcast.kick).toHaveBeenCalledWith(97.3);
+      expect(broadcast.kick).toHaveBeenCalledTimes(1);
+      expect(socket.emit).not.toHaveBeenCalled();
+    });
+
+    it('sends the on-air story only to the tuning socket', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      broadcast.getCurrent.mockReturnValue(onAir);
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(socket.emit).toHaveBeenCalledWith(BroadcastEvent.OnAir, onAir);
+      // Not re-broadcast to the room: only radio:listeners went there.
+      expect(emitted.map((e) => e.event)).toEqual([RadioEvent.Listeners]);
+      // Sent after the socket joined the room.
+      expect(socket.emit.mock.invocationCallOrder[0]).toBeGreaterThan(
+        socket.join.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not kick or send onAir when the tune fails', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      radio.leave.mockResolvedValue(97.3);
+      broadcast.getCurrent.mockReturnValue(onAir);
+      socket.join.mockRejectedValueOnce(new Error('adapter down'));
+
+      await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(broadcast.kick).not.toHaveBeenCalled();
+      expect(socket.emit).not.toHaveBeenCalled();
+    });
+
+    it('still acks ok and kicks when getCurrent or the socket emit throws', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      broadcast.getCurrent.mockImplementation(() => {
+        throw new Error('scheduler bug');
+      });
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(broadcast.kick).toHaveBeenCalledWith(97.3);
     });
   });
 });
