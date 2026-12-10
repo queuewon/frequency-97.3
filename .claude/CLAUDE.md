@@ -4,7 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 클로드 코드 지침
 
-- 답변과 설명은 한국어로. 코드·커밋 메시지·식별자는 영어.
+- 답변과 설명은 한국어로. 코드·식별자·코드 주석은 영어.
+- 커밋 메시지: Claude가 만드는 커밋은 영어, 사람이 직접 하는 커밋은 한국어 가능. 둘 다 Conventional Commits 접두어(type(scope):)는 유지.
 - 큰 변경 전에는 계획을 먼저 보여주고, 범위를 넘는 리팩터링은 하지 마.
 - 테스트 없이 "완료"라고 하지 마. 돌린 명령과 결과를 같이 보여줘.
 - 비밀값(.env, 토큰)은 읽거나 출력하지 마. 환경변수 키는 `.env.example`을 참고.
@@ -12,6 +13,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## 명령어
 
 루트에서 실행 (pnpm 12, 패키지는 `--filter`로 지정):
+
+서버는 기동 시 Redis가 필요하다(radio 키 정리). `pnpm dev` 전에 `pnpm infra:up`.
 
 ```bash
 pnpm install
