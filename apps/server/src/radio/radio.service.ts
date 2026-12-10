@@ -2,6 +2,18 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { RadioListenersPayload, RadioTuneAck } from '@frequency/contracts';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../infra/redis';
+import {
+  LISTENERS_KEY_PREFIX,
+  frequencyToKeyPart,
+  listenersKey,
+  normalizeFrequency,
+  parseStoredFrequency,
+  resolveLeftFrequency,
+  socketKey,
+  toListenersPayload,
+  validateFrequency,
+} from './radio.domain';
+import { LEAVE_SCRIPT, TUNE_SCRIPT } from './radio.scripts';
 
 @Injectable()
 export class RadioService {
@@ -11,31 +23,59 @@ export class RadioService {
   // listener-set membership to it. previousFrequency is the frequency the socket
   // left (null if it was not tuned or the tune failed), so the gateway can leave
   // that room and rebroadcast its listener count.
-  tune(
+  async tune(
     socketId: string,
     frequency: number,
   ): Promise<{ ack: RadioTuneAck; previousFrequency: number | null }> {
-    void socketId;
-    void frequency;
-    throw new Error('not implemented');
+    const validation = validateFrequency(frequency);
+    if (!validation.ok) {
+      return { ack: { ok: false, error: validation.error }, previousFrequency: null };
+    }
+    const next = validation.frequency;
+
+    const stored = await this.redis.eval(
+      TUNE_SCRIPT,
+      2,
+      socketKey(socketId),
+      listenersKey(next),
+      socketId,
+      frequencyToKeyPart(next),
+      LISTENERS_KEY_PREFIX,
+    );
+
+    return {
+      ack: { ok: true, data: { frequency: next } },
+      previousFrequency: resolveLeftFrequency(toStoredFrequency(stored), next),
+    };
   }
 
   // The socket's currently tuned frequency, or null if not tuned.
-  getFrequency(socketId: string): Promise<number | null> {
-    void socketId;
-    throw new Error('not implemented');
+  async getFrequency(socketId: string): Promise<number | null> {
+    return parseStoredFrequency(await this.redis.get(socketKey(socketId)));
   }
 
   // Disconnect cleanup: drop the socket's session and listener membership.
   // Returns the frequency it left, or null if it was not tuned.
-  leave(socketId: string): Promise<number | null> {
-    void socketId;
-    throw new Error('not implemented');
+  async leave(socketId: string): Promise<number | null> {
+    const stored = await this.redis.eval(
+      LEAVE_SCRIPT,
+      1,
+      socketKey(socketId),
+      socketId,
+      LISTENERS_KEY_PREFIX,
+    );
+    return toStoredFrequency(stored);
   }
 
   // Current listener count for a frequency (payload for radio:listeners).
-  getListeners(frequency: number): Promise<RadioListenersPayload> {
-    void frequency;
-    throw new Error('not implemented');
+  async getListeners(frequency: number): Promise<RadioListenersPayload> {
+    const normalized = normalizeFrequency(frequency);
+    const count = await this.redis.scard(listenersKey(normalized));
+    return toListenersPayload(normalized, count);
   }
+}
+
+// EVAL returns unknown; the scripts return a bulk string or nil.
+function toStoredFrequency(value: unknown): number | null {
+  return parseStoredFrequency(typeof value === 'string' ? value : null);
 }

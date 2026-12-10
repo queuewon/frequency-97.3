@@ -1,0 +1,75 @@
+// Pure radio domain logic: no IO, no Nest. RadioService does the Redis IO.
+import {
+  CommonErrorCode,
+  FREQUENCY_MAX,
+  FREQUENCY_MIN,
+  RadioErrorCode,
+  type RadioListenersPayload,
+  type WsError,
+} from '@frequency/contracts';
+
+// Redis key prefixes owned by the radio module.
+export const SOCKET_KEY_PREFIX = 'radio:socket:';
+export const LISTENERS_KEY_PREFIX = 'radio:listeners:';
+
+export type FrequencyValidation =
+  { ok: true; frequency: number } | { ok: false; error: WsError<RadioErrorCode | CommonErrorCode> };
+
+// One decimal place (MHz), as specified in contracts.
+export function normalizeFrequency(frequency: number): number {
+  return Math.round(frequency * 10) / 10;
+}
+
+// Accepts unknown because the WS payload is not validated before it reaches us.
+// The range check runs on the normalized value, so 87.46 (-> 87.5) is accepted.
+export function validateFrequency(input: unknown): FrequencyValidation {
+  if (typeof input !== 'number' || !Number.isFinite(input)) {
+    return {
+      ok: false,
+      error: {
+        code: CommonErrorCode.ValidationFailed,
+        message: 'frequency must be a finite number',
+      },
+    };
+  }
+  const frequency = normalizeFrequency(input);
+  if (frequency < FREQUENCY_MIN || frequency > FREQUENCY_MAX) {
+    return {
+      ok: false,
+      error: {
+        code: RadioErrorCode.FrequencyOutOfRange,
+        message: `frequency must be between ${FREQUENCY_MIN} and ${FREQUENCY_MAX}`,
+      },
+    };
+  }
+  return { ok: true, frequency };
+}
+
+// Fixed one-decimal string so 108 and 108.0 map to the same key/value.
+export function frequencyToKeyPart(frequency: number): string {
+  return frequency.toFixed(1);
+}
+
+export function socketKey(socketId: string): string {
+  return `${SOCKET_KEY_PREFIX}${socketId}`;
+}
+
+export function listenersKey(frequency: number): string {
+  return `${LISTENERS_KEY_PREFIX}${frequencyToKeyPart(frequency)}`;
+}
+
+export function parseStoredFrequency(value: string | null | undefined): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+// The frequency a tune actually left: null if the socket was not tuned or
+// re-tuned to the same frequency (no room change, no extra broadcast needed).
+export function resolveLeftFrequency(previous: number | null, next: number): number | null {
+  return previous !== null && previous !== next ? previous : null;
+}
+
+export function toListenersPayload(frequency: number, count: number): RadioListenersPayload {
+  return { frequency, count };
+}
