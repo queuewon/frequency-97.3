@@ -144,10 +144,24 @@ gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병�
 
 ### gateway
 
-- [ ] `formatFrequency` 적용 (`frequencyRoom`의 `toFixed(1)` 대체)
-- [ ] 소켓별 직렬화 (tune / submit / disconnect)
+- [x] `formatFrequency` 적용 (`frequencyRoom`의 `toFixed(1)` 대체)
+  - room 이름 형식(`freq:97.3`, `freq:100.0`)은 그대로다.
+- [x] 소켓별 직렬화 (tune / submit / disconnect)
   - 한 소켓이 `radio:tune`을 연속으로 보내 응답 전에 겹치면 room 이동 순서가 꼬일 수 있다.
-- [ ] tune 이후 단계 실패 처리
+  - `gateway/socket-task-queue.ts`의 `SocketTaskQueue`: socketId마다 Promise 체인을 두어 같은 소켓의 작업은 도착 순서대로 하나씩 실행하고, 다른 소켓끼리는 병렬로 둔다. 앞 작업이 throw해도 다음 작업은 실행된다.
+  - disconnect도 같은 큐로 처리해서, tune이 진행 중일 때 들어온 끊김의 `radio.leave`는 tune이 끝난 뒤에 실행된다. 그래서 끊긴 소켓이 Redis 청취자 Set에 유령으로 남지 않는다. (socket.io 4.8은 끊긴 소켓의 `join`을 noop으로 바꾸므로 room 쪽에는 유령이 생기지 않는다.)
+  - 큐가 비면 Map 항목을 지운다. disconnect는 항상 소켓의 마지막 작업이므로 소켓이 끊긴 뒤 항목이 남지 않는다.
+  - payload 형태 검증(`VALIDATION_FAILED`)은 상태를 바꾸지 않으므로 큐에 넣지 않고 바로 응답한다.
+- [x] tune 이후 단계 실패 처리
   - `radio.tune`이 Redis를 바꾼 뒤 room 이동·방송이 실패하면 ack는 `INTERNAL`인데 Redis에는 새 주파수가 남는다. 직렬화와 함께 보상 처리를 검토한다.
+  - 상태 변경(이전 room 퇴장 → 새 room 입장)과 알림(`radio:listeners` 방송)으로 나눴다. 방송 실패는 경고 로그만 남기고 ack는 ok다. 방송은 room별로 따로 시도한다.
+  - room 이동이 실패하면 `radio.leave`로 Redis 세션을 지우고 `freq:*` room에서 모두 나간 뒤 `INTERNAL`을 돌려준다. Redis와 room 모두 "주파수 없음"이 되므로 클라이언트는 다시 tune해야 하고, 그 사이 `story:submit`은 `STORY_NOT_TUNED`로 거절된다. 그다음 영향받은 주파수의 청취자 수를 best-effort로 방송한다.
+  - `radio.tune(이전 주파수)`로 되돌리는 방식은 쓰지 않았다. radio가 처음 tune과 같은 주파수 재tune을 둘 다 `previousFrequency: null`로 돌려주므로 되돌릴 대상을 알 수 없고, 되돌리려면 room 이동을 한 번 더 해야 하는데 그것도 실패할 수 있다.
+  - 보상의 `radio.leave`마저 실패하면 로그를 남긴다. Redis에 남은 세션은 disconnect 때 `radio.leave`로 정리된다.
+- [x] 단위 테스트: 큐(`socket-task-queue.spec.ts`), gateway의 직렬화·방송 실패·보상(`app.gateway.spec.ts`)
 
 요청:
+
+- (radio) gateway는 `RadioService`가 지금 계약을 지킨다고 가정한다. `tune`은 `{ ack, previousFrequency }`를 돌려주고(검증 실패는 `ok:false`, 인프라 장애는 throw), `leave`는 멱등이며 떠난 주파수나 `null`을 돌려준다. 바뀌면 알려 주세요. 보상과 disconnect 정리가 `leave`에 의존한다.
+- (story) `StoryService.submit`의 실패 방식(검증은 `ok:false`, 장애는 throw)을 유지해 주세요. gateway는 throw를 `INTERNAL`로 바꾼다.
+- (main) 위쪽 `## gateway` 섹션의 room 규칙 문구(`toFixed(1)`)와 "알려진 한계"(tune 겹침)는 이제 맞지 않는다. 이 하위 섹션 밖이라 수정하지 않았으니 병합할 때 정리해 주세요.
