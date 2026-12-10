@@ -21,7 +21,5 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.spec.ts'],
-    // No spec files yet; remove once store tests exist.
-    passWithNoTests: true,
   },
 });
