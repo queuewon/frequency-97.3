@@ -2,6 +2,7 @@
 import {
   CommonErrorCode,
   formatFrequency,
+  STORY_CLIENT_REQUEST_ID_MAX_LENGTH,
   STORY_CONTENT_MAX_LENGTH,
   STORY_NICKNAME_MAX_LENGTH,
   StoryErrorCode,
@@ -43,8 +44,18 @@ export function validateStorySubmission(payload: unknown): StoryValidationResult
   }
   const { clientRequestId, content, nickname } = payload as Record<string, unknown>;
 
-  if (typeof clientRequestId !== 'string' || clientRequestId.trim() === '') {
+  if (typeof clientRequestId !== 'string') {
     return fail(CommonErrorCode.ValidationFailed, 'clientRequestId is required');
+  }
+  const trimmedRequestId = clientRequestId.trim();
+  if (trimmedRequestId === '') {
+    return fail(CommonErrorCode.ValidationFailed, 'clientRequestId is required');
+  }
+  if (trimmedRequestId.length > STORY_CLIENT_REQUEST_ID_MAX_LENGTH) {
+    return fail(
+      CommonErrorCode.ValidationFailed,
+      `clientRequestId exceeds ${STORY_CLIENT_REQUEST_ID_MAX_LENGTH} characters`,
+    );
   }
   if (typeof content !== 'string') {
     return fail(CommonErrorCode.ValidationFailed, 'content must be a string');
@@ -75,7 +86,7 @@ export function validateStorySubmission(payload: unknown): StoryValidationResult
   return {
     ok: true,
     value: {
-      clientRequestId: clientRequestId.trim(),
+      clientRequestId: trimmedRequestId,
       content: trimmedContent,
       nickname: trimmedNickname === '' ? null : trimmedNickname,
     },
