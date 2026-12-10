@@ -1,0 +1,10 @@
+{
+  "name": "frequency-itest",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "ioredis": "^6.1.1",
+    "mongodb": "^7.10.0",
+    "socket.io-client": "^4.8.4"
+  }
+}
