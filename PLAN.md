@@ -30,7 +30,7 @@ Redis 키 규칙 (radio 모듈 소유, 생성은 `radio.domain.ts`의 함수로�
 | `radio:socket:<socketId>`     | String | 현재 주파수, 소수 한 자리 (`"108.0"`) | tune 시 SET, leave 시 DEL             |
 | `radio:listeners:<frequency>` | Set    | 해당 주파수를 듣는 socketId           | tune 시 SADD/이전 SREM, leave 시 SREM |
 
-- `<frequency>`는 정규화 후 `toFixed(1)` (`108` → `108.0`)이라 같은 주파수는 항상 같은 키.
+- `<frequency>`는 정규화 후 contracts의 `formatFrequency` (`108` → `108.0`)라 같은 주파수는 항상 같은 키. TUNE Lua가 저장하는 세션 값도 같은 함수로 만든다.
 - 이전 주파수의 Set 키는 Lua 안에서 접두사로 조립한다. 단일 Redis 전제이며, Cluster로 가면 해시 태그 등 재설계 필요.
 - TTL 없음. 서버가 비정상 종료하면 키가 남는다 (아래 제안 참고).
 
@@ -80,7 +80,7 @@ Redis 키 규칙 (radio 모듈 소유, 생성은 `radio.domain.ts`의 함수로�
 room 이름 규칙:
 
 - 주파수당 room 하나: `freq:<MHz 소수 첫째 자리>` — 예: `freq:97.3`, `freq:100.0`, `freq:87.5`.
-- `gateway/rooms.ts`의 `frequencyRoom(f)`(`toFixed(1)`)만 써서 만든다. 정수 주파수도 `.0`을 붙이고 부동소수 오차(`97.30000000000001`)도 같은 이름이 된다.
+- `gateway/rooms.ts`의 `frequencyRoom(f)`(contracts의 `formatFrequency`)만 써서 만든다. 정수 주파수도 `.0`을 붙이고 부동소수 오차(`97.30000000000001`)도 같은 이름이 된다.
 - room은 gateway 내부 구현이다. 클라이언트는 room 이름을 보내거나 받지 않으므로 contracts에 넣지 않는다.
 
 동작 메모:
@@ -88,7 +88,7 @@ room 이름 규칙:
 - tune: `radio.tune` 성공 시 이전 room 퇴장 → 이전 room에 `radio:listeners` → 새 room 입장 → 새 room에 `radio:listeners`(본인도 수신). 같은 주파수 재tune이면 퇴장하지 않는다. 실패 ack이면 room을 건드리지 않는다.
 - 끊김: Socket.IO가 room에서 자동으로 빼므로 `radio.leave` 후 남은 청취자에게 `radio:listeners`만 보낸다.
 - payload 형태가 계약 타입과 다르면 gateway가 `VALIDATION_FAILED`로 거절한다(범위·길이 같은 도메인 규칙은 radio/story 책임). 서비스 예외는 로그 후 `INTERNAL` ack.
-- 알려진 한계: 한 소켓이 `radio:tune`을 연속으로 보내 응답 전에 겹치면 room 이동 순서가 꼬일 수 있다. MVP에서는 두고, 필요하면 gateway에서 소켓별 직렬화를 추가한다.
+- tune 겹침: 한 소켓이 `radio:tune`을 연속으로 보내 응답 전에 겹치면 room 이동 순서가 꼬일 수 있던 한계는 후속 작업에서 소켓별 직렬화(`SocketTaskQueue`)로 해결했다. 아래 후속 작업의 gateway 하위 섹션 참고.
 
 요청: 없음 (서비스 시그니처·contracts·app.module·infra 변경 불필요)
 
@@ -125,7 +125,6 @@ gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병�
 
 - [x] `formatFrequency` 적용 (`frequencyToKeyPart`의 `toFixed(1)` 대체)
   - `frequencyToKeyPart`를 삭제했다. 청취자 Set 키 접미사와 TUNE Lua가 저장하는 값(`ARGV[2]`)이 모두 `formatFrequency`라서, Lua가 이전 Set 키를 `접두사 .. 저장값`으로 다시 조립할 수 있다.
-  - 위 radio 섹션의 키 표에 있는 `toFixed(1)` 설명은 이제 `formatFrequency`로 읽으면 된다 (그 섹션은 이번 범위가 아니라서 고치지 않았다).
 - [x] 기동 시 남은 `radio:*` 키 정리 (TTL 대신, 단일 인스턴스 전제)
   - `radio:socket:*`, `radio:listeners:*`에 TTL이 없어 서버가 비정상 종료되면 끊긴 소켓이 청취자 수에 남는다.
   - `radio.cleanup.ts`의 `RadioStartupCleanup`(OnApplicationBootstrap)이 두 패턴을 `SCAN MATCH … COUNT 500`으로 돌면서 비어 있지 않은 페이지마다 `UNLINK`를 한 번씩 보낸다. `KEYS`는 쓰지 않는다.
@@ -136,7 +135,7 @@ gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병�
   - 실제 확인(Redis DB 15): `radio:socket:test`, `radio:listeners:97.3`, `story:queue:97.3`을 넣고 기동했다 → "Removed 2" 로그가 찍히고 story 키는 남았다.
   - 멀티 인스턴스로 가면 이 정리가 다른 인스턴스의 살아 있는 세션까지 지운다. 인스턴스별 소켓 Set 같은 방식으로 다시 설계해야 한다.
 
-요청:
+요청: 처리됨 (main, 2026-12-10: `attachRedisErrorLogging`으로 `error` 리스너 추가)
 
 - (infra) `RedisModule`의 ioredis 클라이언트에 `error` 리스너가 없어서 Redis가 꺼져 있으면 `[ioredis] Unhandled error event`가 반복해서 찍힌다. 리스너를 달아 Logger로 보내 주세요.
 
@@ -183,7 +182,7 @@ gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병�
   - 보상의 `radio.leave`마저 실패하면 로그를 남긴다. Redis에 남은 세션은 disconnect 때 `radio.leave`로 정리된다.
 - [x] 단위 테스트: 큐(`socket-task-queue.spec.ts`), gateway의 직렬화·방송 실패·보상(`app.gateway.spec.ts`)
 
-요청:
+요청: (main) 항목 처리됨 (2026-12-10). (radio)·(story) 항목은 각 모듈이 유지할 계약이다.
 
 - (radio) gateway는 `RadioService`가 지금 계약을 지킨다고 가정한다. `tune`은 `{ ack, previousFrequency }`를 돌려주고(검증 실패는 `ok:false`, 인프라 장애는 throw), `leave`는 멱등이며 떠난 주파수나 `null`을 돌려준다. 바뀌면 알려 주세요. 보상과 disconnect 정리가 `leave`에 의존한다.
 - (story) `StoryService.submit`의 실패 방식(검증은 `ok:false`, 장애는 throw)을 유지해 주세요. gateway는 throw를 `INTERNAL`로 바꾼다.
