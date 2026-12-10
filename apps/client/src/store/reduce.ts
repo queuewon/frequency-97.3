@@ -1,0 +1,201 @@
+import {
+  BroadcastEvent,
+  CommonErrorCode,
+  FREQUENCY_MAX,
+  FREQUENCY_MIN,
+  formatFrequency,
+  RadioEvent,
+  StoryEvent,
+} from '@frequency/contracts';
+import type { ServerEvent } from './connection';
+import { type Action, ClientErrorCode, type ClientState, RECENT_SUBMITTED_LIMIT } from './state';
+
+// Snap to the 0.1 MHz grid and clamp to the band.
+export function normalizeDial(value: number): number {
+  const clamped = Math.min(FREQUENCY_MAX, Math.max(FREQUENCY_MIN, value));
+  return Math.round(clamped * 10) / 10;
+}
+
+// The frequency whose server events we currently accept: the newest requested
+// one while a tune is pending (the server sends radio:listeners and
+// broadcast:onAir before the ack), otherwise the confirmed one.
+export function acceptedFrequency(state: ClientState): number | null {
+  return state.pendingTune?.frequency ?? state.tunedFrequency;
+}
+
+export function acceptsFrequency(state: ClientState, frequency: number): boolean {
+  const accepted = acceptedFrequency(state);
+  return (
+    state.connected && accepted !== null && formatFrequency(accepted) === formatFrequency(frequency)
+  );
+}
+
+// Per-frequency data; cleared whenever the frequency changes or the link drops.
+const CLEARED_STATION = {
+  listeners: null,
+  queueLength: null,
+  onAir: null,
+  recentSubmitted: [],
+} as const satisfies Partial<ClientState>;
+
+export function reduce(state: ClientState, action: Action): ClientState {
+  switch (action.type) {
+    case 'connected':
+      return { ...state, connected: true };
+
+    case 'disconnected':
+      // A new socket id means the server forgot our frequency; wantedFrequency
+      // is kept so the next connect can tune back. In-flight acks are dropped.
+      return {
+        ...state,
+        ...CLEARED_STATION,
+        connected: false,
+        tunedFrequency: null,
+        pendingTune: null,
+      };
+
+    case 'dialSet':
+      return { ...state, dial: normalizeDial(action.dial) };
+
+    case 'tuneDeferred': {
+      const frequency = normalizeDial(action.frequency);
+      return { ...state, dial: frequency, wantedFrequency: frequency };
+    }
+
+    case 'tuneStarted': {
+      // Switching frequency: the old frequency's broadcast:ended will never
+      // arrive, so drop its on-air story and counters right away.
+      const frequency = normalizeDial(action.frequency);
+      const seq = state.tuneSeq + 1;
+      return {
+        ...state,
+        ...CLEARED_STATION,
+        dial: frequency,
+        wantedFrequency: frequency,
+        pendingTune: { seq, frequency },
+        tuneSeq: seq,
+        tuneError: null,
+      };
+    }
+
+    case 'tuneAcked': {
+      if (state.pendingTune?.seq !== action.seq) return state; // stale ack
+      const { ack } = action;
+      if (ack.ok) {
+        return {
+          ...state,
+          pendingTune: null,
+          tunedFrequency: ack.data.frequency,
+          wantedFrequency: ack.data.frequency,
+          tuneError: null,
+        };
+      }
+      if (ack.error.code === CommonErrorCode.Internal) {
+        // The server either left us untuned or kept the old frequency; we cannot
+        // tell which, so assume nothing and let the user tune again.
+        return { ...state, pendingTune: null, tunedFrequency: null, tuneError: ack.error };
+      }
+      // Any other error: the server stayed on the previous frequency. The store
+      // re-tunes there; until then point the dial and the target back at it.
+      return {
+        ...state,
+        pendingTune: null,
+        tuneError: ack.error,
+        wantedFrequency: state.tunedFrequency,
+        dial: state.tunedFrequency ?? state.dial,
+      };
+    }
+
+    case 'tuneTimedOut':
+      if (state.pendingTune?.seq !== action.seq) return state;
+      // Unknown server state: same handling as INTERNAL.
+      return {
+        ...state,
+        pendingTune: null,
+        tunedFrequency: null,
+        tuneError: { code: ClientErrorCode.Timeout, message: 'Tune timed out' },
+      };
+
+    case 'serverEvent':
+      return reduceServerEvent(state, action.event);
+
+    case 'draftChanged':
+      return { ...state, draft: { ...state.draft, ...action.draft } };
+
+    case 'clientRequestIdRotated':
+      return { ...state, clientRequestId: action.clientRequestId };
+
+    case 'submitStarted':
+      return { ...state, submission: { status: 'sending', payload: action.payload } };
+
+    case 'submitAcked': {
+      const { submission } = state;
+      if (
+        submission.status !== 'sending' ||
+        submission.payload.clientRequestId !== action.clientRequestId
+      ) {
+        return state;
+      }
+      const { ack } = action;
+      if (ack.ok) {
+        return {
+          ...state,
+          draft: { content: '', nickname: '' },
+          clientRequestId: action.nextClientRequestId,
+          submission: { status: 'done', result: ack.data },
+        };
+      }
+      return {
+        ...state,
+        submission: {
+          status: 'failed',
+          payload: submission.payload,
+          error: ack.error,
+          retryable: ack.error.code === CommonErrorCode.Internal,
+        },
+      };
+    }
+
+    case 'submitTimedOut': {
+      const { submission } = state;
+      if (
+        submission.status !== 'sending' ||
+        submission.payload.clientRequestId !== action.clientRequestId
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        submission: {
+          status: 'failed',
+          payload: submission.payload,
+          error: { code: ClientErrorCode.Timeout, message: 'Submit timed out' },
+          retryable: true,
+        },
+      };
+    }
+  }
+}
+
+function reduceServerEvent(state: ClientState, event: ServerEvent): ClientState {
+  if (!acceptsFrequency(state, event.payload.frequency)) return state;
+  switch (event.type) {
+    case RadioEvent.Listeners:
+      return { ...state, listeners: event.payload.count };
+    case StoryEvent.Submitted:
+      return {
+        ...state,
+        queueLength: event.payload.queueLength,
+        recentSubmitted: [event.payload, ...state.recentSubmitted].slice(0, RECENT_SUBMITTED_LIMIT),
+      };
+    case BroadcastEvent.OnAir:
+      return { ...state, onAir: event.payload, queueLength: event.payload.queueLength };
+    case BroadcastEvent.Ended:
+      return {
+        ...state,
+        queueLength: event.payload.queueLength,
+        // Only end the story we are showing; a late ended for another story is ignored.
+        onAir: state.onAir?.storyId === event.payload.storyId ? null : state.onAir,
+      };
+  }
+}

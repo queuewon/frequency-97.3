@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { acceptsFrequency, normalizeDial, reduce } from './reduce';
+import { type ClientState, createInitialState } from './state';
+import { ended, listeners, onAir, submitted } from './testing/fixtures';
+
+function tunedTo(frequency: number): ClientState {
+  let state = reduce(createInitialState('id-0'), { type: 'connected' });
+  state = reduce(state, { type: 'tuneStarted', frequency });
+  return reduce(state, {
+    type: 'tuneAcked',
+    seq: state.tuneSeq,
+    ack: { ok: true, data: { frequency } },
+  });
+}
+
+describe('normalizeDial', () => {
+  it('clamps to the band and snaps to 0.1', () => {
+    expect(normalizeDial(80)).toBe(87.5);
+    expect(normalizeDial(200)).toBe(108);
+    expect(normalizeDial(97.30000000000001)).toBe(97.3);
+    expect(normalizeDial(97.26)).toBe(97.3);
+  });
+});
+
+describe('acceptsFrequency', () => {
+  it('compares with formatFrequency, not float equality', () => {
+    const state = tunedTo(97.3);
+    expect(acceptsFrequency(state, 97.30000000000001)).toBe(true);
+    expect(acceptsFrequency(state, 97.4)).toBe(false);
+  });
+
+  it('accepts nothing before any tune', () => {
+    const state = reduce(createInitialState('id-0'), { type: 'connected' });
+    expect(acceptsFrequency(state, 97.3)).toBe(false);
+  });
+
+  it('accepts only the requested frequency while a tune is pending', () => {
+    const state = reduce(tunedTo(97.3), { type: 'tuneStarted', frequency: 100 });
+    expect(acceptsFrequency(state, 100)).toBe(true);
+    expect(acceptsFrequency(state, 97.3)).toBe(false);
+  });
+});
+
+describe('reduce', () => {
+  it('keeps the newest three submitted notices', () => {
+    let state = tunedTo(97.3);
+    for (const id of ['a', 'b', 'c', 'd']) {
+      state = reduce(state, { type: 'serverEvent', event: submitted({ storyId: id }) });
+    }
+    expect(state.recentSubmitted.map((s) => s.storyId)).toEqual(['d', 'c', 'b']);
+  });
+
+  it('updates listeners and queue length from accepted events', () => {
+    let state = tunedTo(97.3);
+    state = reduce(state, { type: 'serverEvent', event: listeners(97.3, 2) });
+    state = reduce(state, { type: 'serverEvent', event: onAir({ queueLength: 4 }) });
+    expect(state.listeners).toBe(2);
+    expect(state.queueLength).toBe(4);
+    state = reduce(state, { type: 'serverEvent', event: ended({ queueLength: 3 }) });
+    expect(state.onAir).toBeNull();
+    expect(state.queueLength).toBe(3);
+  });
+
+  it('returns the same state object for dropped events', () => {
+    const state = tunedTo(97.3);
+    expect(reduce(state, { type: 'serverEvent', event: listeners(100, 1) })).toBe(state);
+  });
+
+  it('ignores a submit ack for another clientRequestId', () => {
+    let state = tunedTo(97.3);
+    state = reduce(state, {
+      type: 'submitStarted',
+      payload: { clientRequestId: 'id-0', content: 'x' },
+    });
+    const next = reduce(state, {
+      type: 'submitTimedOut',
+      clientRequestId: 'other',
+    });
+    expect(next).toBe(state);
+  });
+});
