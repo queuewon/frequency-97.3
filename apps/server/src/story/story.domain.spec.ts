@@ -6,7 +6,12 @@ import {
   StoryErrorCode,
 } from '@frequency/contracts';
 import {
+  classifyOrphan,
+  frequencyFromOnAirKey,
   isDuplicateKeyError,
+  ORPHAN_GRACE_MS,
+  STORY_ONAIR_KEY_PATTERN,
+  storyOnAirKey,
   storyQueueKey,
   toOnAirStory,
   toSubmitResult,
@@ -114,6 +119,71 @@ describe('storyQueueKey', () => {
 
   it('gives the same key for float noise around the same frequency', () => {
     expect(storyQueueKey(0.1 + 97.2)).toBe(storyQueueKey(97.3));
+  });
+});
+
+describe('storyOnAirKey', () => {
+  it('is keyed by one-decimal frequency like the queue key', () => {
+    expect(storyOnAirKey(97.3)).toBe('story:onair:97.3');
+    expect(storyOnAirKey(100)).toBe('story:onair:100.0');
+    expect(storyOnAirKey(0.1 + 97.2)).toBe(storyOnAirKey(97.3));
+  });
+
+  it('is matched by the SCAN pattern', () => {
+    expect(STORY_ONAIR_KEY_PATTERN).toBe('story:onair:*');
+    expect(storyOnAirKey(88.1).startsWith(STORY_ONAIR_KEY_PATTERN.slice(0, -1))).toBe(true);
+  });
+});
+
+describe('frequencyFromOnAirKey', () => {
+  it('round-trips keys built by storyOnAirKey', () => {
+    expect(frequencyFromOnAirKey(storyOnAirKey(97.3))).toBe(97.3);
+    expect(frequencyFromOnAirKey(storyOnAirKey(100))).toBe(100);
+  });
+
+  it.each([
+    'story:onair:97.30',
+    'story:onair:97',
+    'story:onair:',
+    'story:onair:abc',
+    'story:queue:97.3',
+    'other:onair:97.3',
+  ])('rejects %s', (key) => {
+    expect(frequencyFromOnAirKey(key)).toBeNull();
+  });
+});
+
+describe('classifyOrphan', () => {
+  // ObjectId whose creation time is the given Unix seconds.
+  const idAt = (seconds: number) => seconds.toString(16).padStart(8, '0') + '0'.repeat(16);
+  const created = 1_800_000_000;
+  const createdMs = created * 1000;
+
+  it.each([
+    ['not hex', 'z'.repeat(24)],
+    ['too short', 'a'.repeat(23)],
+    ['too long', 'a'.repeat(25)],
+    ['empty', ''],
+  ])('is invalid for a non-ObjectId (%s)', (_label, id) => {
+    expect(classifyOrphan(id, createdMs)).toBe('invalid');
+  });
+
+  it('is recent at creation and up to the grace limit', () => {
+    expect(classifyOrphan(idAt(created), createdMs)).toBe('recent');
+    expect(classifyOrphan(idAt(created), createdMs + ORPHAN_GRACE_MS)).toBe('recent');
+  });
+
+  it('is stale just past the grace limit', () => {
+    expect(classifyOrphan(idAt(created), createdMs + ORPHAN_GRACE_MS + 1)).toBe('stale');
+  });
+
+  it('treats small clock skew (id ahead of now) as recent and large skew as stale', () => {
+    expect(classifyOrphan(idAt(created), createdMs - 3_000)).toBe('recent');
+    expect(classifyOrphan(idAt(created), createdMs - ORPHAN_GRACE_MS - 1)).toBe('stale');
+  });
+
+  it('accepts upper-case hex', () => {
+    expect(classifyOrphan(idAt(created).toUpperCase(), createdMs)).toBe('recent');
   });
 });
 
