@@ -23,8 +23,12 @@ describe('validateStorySubmission', () => {
     });
   });
 
-  it('treats a missing or blank nickname as null', () => {
+  it('treats a missing, empty or blank nickname as null', () => {
     expect(validateStorySubmission(base)).toMatchObject({ ok: true, value: { nickname: null } });
+    expect(validateStorySubmission({ ...base, nickname: '' })).toMatchObject({
+      ok: true,
+      value: { nickname: null },
+    });
     expect(validateStorySubmission({ ...base, nickname: '   ' })).toMatchObject({
       ok: true,
       value: { nickname: null },
@@ -92,6 +96,7 @@ describe('validateStorySubmission', () => {
     ['non-string clientRequestId', { clientRequestId: 42, content: 'x' }],
     ['non-string content', { clientRequestId: 'r', content: 42 }],
     ['non-string nickname', { clientRequestId: 'r', content: 'x', nickname: 7 }],
+    ['null nickname', { clientRequestId: 'r', content: 'x', nickname: null }],
   ])('rejects malformed input (%s) with VALIDATION_FAILED', (_label, payload) => {
     expect(validateStorySubmission(payload)).toMatchObject({
       ok: false,

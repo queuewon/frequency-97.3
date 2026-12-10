@@ -60,8 +60,9 @@ export function validateStorySubmission(payload: unknown): StoryValidationResult
   if (typeof content !== 'string') {
     return fail(CommonErrorCode.ValidationFailed, 'content must be a string');
   }
-  if (nickname !== undefined && nickname !== null && typeof nickname !== 'string') {
-    return fail(CommonErrorCode.ValidationFailed, 'nickname must be a string');
+  // Contract: omit nickname for "no nickname"; null is not accepted.
+  if (nickname !== undefined && typeof nickname !== 'string') {
+    return fail(CommonErrorCode.ValidationFailed, 'nickname must be a string when present');
   }
 
   const trimmedContent = content.trim();
