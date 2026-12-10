@@ -10,15 +10,36 @@
 
 담당: `apps/server/src/radio/` — `RadioService` (`tune`, `getFrequency`, `leave`, `getListeners`)
 
-- [ ] 주파수 정규화 순수 함수 (`Math.round(f * 10) / 10`)
-- [ ] 범위 검증 순수 함수 (`FREQUENCY_MIN`~`FREQUENCY_MAX`, 범위 밖이면 `RADIO_FREQUENCY_OUT_OF_RANGE`)
-- [ ] Redis: 소켓별 현재 주파수 저장·조회·삭제
-- [ ] Redis: 주파수별 청취자 Set (tune 시 이전 Set에서 빼고 새 Set에 추가, leave 시 제거)
-- [ ] 청취자 수 변화 시 `radio:listeners`용 `{ frequency, count }` 계산
-- [ ] `tune`이 `{ ack, previousFrequency }` 반환
-- [ ] 단위 테스트 (순수 함수)
+- [x] 주파수 정규화 순수 함수 (`Math.round(f * 10) / 10`)
+- [x] 범위 검증 순수 함수 (`FREQUENCY_MIN`~`FREQUENCY_MAX`, 범위 밖이면 `RADIO_FREQUENCY_OUT_OF_RANGE`)
+  - 정규화한 뒤 범위를 검사한다 (87.46 → 87.5 허용).
+  - 숫자가 아니거나 NaN/Infinity면 `VALIDATION_FAILED` (`CommonErrorCode`).
+- [x] Redis: 소켓별 현재 주파수 저장·조회·삭제
+- [x] Redis: 주파수별 청취자 Set (tune 시 이전 Set에서 빼고 새 Set에 추가, leave 시 제거)
+  - tune/leave는 Lua 스크립트(`radio.scripts.ts`)로 세션 키와 Set 소속을 한 번에 바꾼다.
+- [x] 청취자 수 변화 시 `radio:listeners`용 `{ frequency, count }` 계산 (`getListeners` = `SCARD`)
+- [x] `tune`이 `{ ack, previousFrequency }` 반환
+  - 같은 주파수로 다시 tune하면 `previousFrequency`는 `null` (떠난 room이 없음).
+  - 검증 실패 시 Redis를 건드리지 않고 `previousFrequency: null`.
+- [x] 단위 테스트 (순수 함수 `radio.domain.spec.ts`, 서비스는 Redis mock `radio.service.spec.ts`)
 
-요청:
+Redis 키 규칙 (radio 모듈 소유, 생성은 `radio.domain.ts`의 함수로만):
+
+| 키                            | 타입   | 값                                    | 생성/삭제                             |
+| ----------------------------- | ------ | ------------------------------------- | ------------------------------------- |
+| `radio:socket:<socketId>`     | String | 현재 주파수, 소수 한 자리 (`"108.0"`) | tune 시 SET, leave 시 DEL             |
+| `radio:listeners:<frequency>` | Set    | 해당 주파수를 듣는 socketId           | tune 시 SADD/이전 SREM, leave 시 SREM |
+
+- `<frequency>`는 정규화 후 `toFixed(1)` (`108` → `108.0`)이라 같은 주파수는 항상 같은 키.
+- 이전 주파수의 Set 키는 Lua 안에서 접두사로 조립한다. 단일 Redis 전제이며, Cluster로 가면 해시 태그 등 재설계 필요.
+- TTL 없음. 서버가 비정상 종료하면 키가 남는다 (아래 제안 참고).
+
+요청: 없음 (서비스 시그니처·contracts·app.module.ts·infra 변경 불필요)
+
+제안 (MVP 범위 밖, 구현 안 함):
+
+- 서버 재시작/크래시 시 남은 `radio:*` 키 정리. 멀티 인스턴스로 가면 인스턴스별 소켓 목록으로 정리하는 방식 검토.
+- 실제 Redis를 띄운 통합 테스트로 Lua 스크립트 검증 (현재 단위 테스트는 호출 인자만 확인).
 
 ## story
 
