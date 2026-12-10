@@ -1,6 +1,5 @@
 import type { BroadcastOnAirPayload } from '@frequency/contracts';
-import type { ClientState } from '../store';
-import { broadcastProgress } from '../store/broadcast-time';
+import { broadcastProgress, type ClientState } from '../store';
 import { type Component, changed, h, setHidden, setText } from './dom';
 import { displayNickname } from './messages';
 
