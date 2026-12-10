@@ -37,14 +37,28 @@
 
 담당: `apps/server/src/gateway/` — `AppGateway` (`handleTune`, `handleSubmit`, `handleDisconnect`)
 
-- [ ] Socket.IO `radio:tune` 핸들러, `WsAck` 응답
-- [ ] Socket.IO `story:submit` 핸들러, `WsAck` 응답
-- [ ] room 입장·퇴장 (tune 시 이전 room 퇴장 → 새 room 입장, 끊김 포함)
-- [ ] `radio:listeners` 방송 (이전 room과 새 room 둘 다)
-- [ ] `story:submitted` 방송
-- [ ] 사연 제출 시 주파수는 서버 세션의 현재 주파수 사용, 없으면 `STORY_NOT_TUNED`
+- [x] Socket.IO `radio:tune` 핸들러, `WsAck` 응답
+- [x] Socket.IO `story:submit` 핸들러, `WsAck` 응답
+- [x] room 입장·퇴장 (tune 시 이전 room 퇴장 → 새 room 입장, 끊김 포함)
+- [x] `radio:listeners` 방송 (이전 room과 새 room 둘 다)
+- [x] `story:submitted` 방송
+- [x] 사연 제출 시 주파수는 서버 세션의 현재 주파수 사용, 없으면 `STORY_NOT_TUNED`
+- [x] 단위 테스트 (`@nestjs/testing`으로 RadioService·StoryService mock)
 
-요청:
+room 이름 규칙:
+
+- 주파수당 room 하나: `freq:<MHz 소수 첫째 자리>` — 예: `freq:97.3`, `freq:100.0`, `freq:87.5`.
+- `gateway/rooms.ts`의 `frequencyRoom(f)`(`toFixed(1)`)만 써서 만든다. 정수 주파수도 `.0`을 붙이고 부동소수 오차(`97.30000000000001`)도 같은 이름이 된다.
+- room은 gateway 내부 구현이다. 클라이언트는 room 이름을 보내거나 받지 않으므로 contracts에 넣지 않는다.
+
+동작 메모:
+
+- tune: `radio.tune` 성공 시 이전 room 퇴장 → 이전 room에 `radio:listeners` → 새 room 입장 → 새 room에 `radio:listeners`(본인도 수신). 같은 주파수 재tune이면 퇴장하지 않는다. 실패 ack이면 room을 건드리지 않는다.
+- 끊김: Socket.IO가 room에서 자동으로 빼므로 `radio.leave` 후 남은 청취자에게 `radio:listeners`만 보낸다.
+- payload 형태가 계약 타입과 다르면 gateway가 `VALIDATION_FAILED`로 거절한다(범위·길이 같은 도메인 규칙은 radio/story 책임). 서비스 예외는 로그 후 `INTERNAL` ack.
+- 알려진 한계: 한 소켓이 `radio:tune`을 연속으로 보내 응답 전에 겹치면 room 이동 순서가 꼬일 수 있다. MVP에서는 두고, 필요하면 gateway에서 소켓별 직렬화를 추가한다.
+
+요청: 없음 (서비스 시그니처·contracts·app.module·infra 변경 불필요)
 
 ## client
 
