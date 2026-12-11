@@ -1,3 +1,4 @@
+import { AnomalyKind } from '@frequency/contracts';
 import type { SubmitBlock } from '../store';
 
 const ERROR_TEXT: Record<string, string> = {
@@ -26,4 +27,25 @@ export const SUBMIT_BLOCK_TEXT: Record<SubmitBlock, string> = {
 
 export function displayNickname(nickname: string | null): string {
   return nickname ?? '익명';
+}
+
+export const ANOMALY_NAME: Record<AnomalyKind, string> = {
+  [AnomalyKind.Static]: '잡음 폭주',
+  [AnomalyKind.Whisper]: '속삭임',
+  [AnomalyKind.Silence]: '침묵',
+  [AnomalyKind.Reversed]: '역송출',
+  [AnomalyKind.GhostListener]: '없는 청취자',
+};
+
+export function formatRemaining(ms: number): string {
+  const totalSeconds = Math.ceil(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function formatTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }

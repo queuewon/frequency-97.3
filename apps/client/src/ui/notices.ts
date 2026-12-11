@@ -1,19 +1,27 @@
-import type { StorySubmittedPayload } from '@frequency/contracts';
-import type { ClientState } from '../store';
+import { type AnomalyPayload, AnomalyKind, type StorySubmittedPayload } from '@frequency/contracts';
+import { activeAnomaly, type ClientState } from '../store';
 import { type Component, changed, h } from './dom';
-import { displayNickname } from './messages';
+import { displayNickname, formatTime } from './messages';
 
-function formatTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+const GHOST_FALLBACK = '익명님의 사연이 접수되었습니다';
+
+function noticeItem(time: string, text: string, className = ''): HTMLLIElement {
+  return h('li', { className }, [
+    h('span', { className: 'notice-time', text: formatTime(time) }),
+    h('span', { text }),
+  ]);
 }
 
-function noticeItem(story: StorySubmittedPayload): HTMLLIElement {
-  return h('li', {}, [
-    h('span', { className: 'notice-time', text: formatTime(story.submittedAt) }),
-    h('span', { text: `${displayNickname(story.nickname)}님의 사연이 접수되었습니다` }),
-  ]);
+function storyItem(story: StorySubmittedPayload): HTMLLIElement {
+  return noticeItem(
+    story.submittedAt,
+    `${displayNickname(story.nickname)}님의 사연이 접수되었습니다`,
+  );
+}
+
+// The GHOST_LISTENER anomaly's notice for a story that does not exist.
+function ghostItem(anomaly: AnomalyPayload): HTMLLIElement {
+  return noticeItem(anomaly.startedAt, anomaly.message ?? GHOST_FALLBACK, 'ghost-notice');
 }
 
 // The last few story:submitted notices (no content; it is revealed on air).
@@ -26,13 +34,32 @@ export function createNotices(): Component {
     empty,
   ]);
 
+  let shownGhost: AnomalyPayload | null = null;
+
+  function draw(state: ClientState, ghost: AnomalyPayload | null): void {
+    shownGhost = ghost;
+    // At most four short items with no inputs, so rebuilding them is fine.
+    const items = state.recentSubmitted.map(storyItem);
+    if (ghost) items.unshift(ghostItem(ghost));
+    list.replaceChildren(...items);
+    empty.hidden = items.length > 0;
+  }
+
+  function ghostAt(state: ClientState, nowMs: number): AnomalyPayload | null {
+    const anomaly = activeAnomaly(state, nowMs);
+    return anomaly?.kind === AnomalyKind.GhostListener ? anomaly : null;
+  }
+
   return {
     element,
     update(state: ClientState, previous) {
       if (!changed(state, previous, 'recentSubmitted')) return;
-      // At most three short items with no inputs, so rebuilding them is fine.
-      list.replaceChildren(...state.recentSubmitted.map(noticeItem));
-      empty.hidden = state.recentSubmitted.length > 0;
+      draw(state, ghostAt(state, Date.now()));
+    },
+    tick(state, nowMs) {
+      // Rebuild only when the fake notice appears, changes or goes away.
+      const ghost = ghostAt(state, nowMs);
+      if (ghost !== shownGhost) draw(state, ghost);
     },
   };
 }

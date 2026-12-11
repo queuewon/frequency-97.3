@@ -1,14 +1,7 @@
 import type { BroadcastOnAirPayload } from '@frequency/contracts';
-import { broadcastProgress, type ClientState } from '../store';
+import { broadcastProgress, type ClientState, reversedOnAir } from '../store';
 import { type Component, changed, h, setHidden, setText } from './dom';
-import { displayNickname } from './messages';
-
-function formatRemaining(ms: number): string {
-  const totalSeconds = Math.ceil(ms / 1000);
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${minutes}:${String(seconds).padStart(2, '0')}`;
-}
+import { displayNickname, formatRemaining } from './messages';
 
 // ON AIR panel. Remaining time and the typewriter text are computed from
 // Date.now() every animation frame; the store itself never holds "now".
@@ -28,13 +21,21 @@ export function createOnAir(now: () => number = Date.now): Component {
   const element = h('section', { className: 'panel on-air' }, [lamp, idle, live]);
 
   let story: BroadcastOnAirPayload | null = null;
+  // Latest state, for the REVERSED anomaly (which ends with no state change).
+  let latest: ClientState | null = null;
   let frame: number | null = null;
 
   function draw(): void {
     frame = null;
     if (!story) return;
-    const progress = broadcastProgress(story, now());
-    setText(body, story.content.slice(0, progress.typedLength));
+    const nowMs = now();
+    // While a REVERSED anomaly targets this story, read it backwards with the
+    // foreign line mixed in; same typing position as everyone else.
+    const reversed = latest ? reversedOnAir(latest, nowMs) : null;
+    const content = reversed ?? story.content;
+    const progress = broadcastProgress({ ...story, content }, nowMs);
+    body.classList.toggle('reversed', reversed !== null);
+    setText(body, content.slice(0, progress.typedLength));
     setText(remaining, formatRemaining(progress.remainingMs));
     const width = `${(progress.ratio * 100).toFixed(1)}%`;
     if (barFill.style.width !== width) barFill.style.width = width;
@@ -50,6 +51,7 @@ export function createOnAir(now: () => number = Date.now): Component {
   return {
     element,
     update(state: ClientState, previous) {
+      latest = state;
       if (!changed(state, previous, 'onAir')) return;
       if (state.onAir?.storyId === story?.storyId && state.onAir !== null) {
         story = state.onAir;

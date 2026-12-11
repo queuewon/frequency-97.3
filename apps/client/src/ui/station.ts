@@ -1,5 +1,5 @@
 import { formatFrequency } from '@frequency/contracts';
-import { type ClientState, needsRetune, type Store } from '../store';
+import { type ClientState, displayedListenerCount, needsRetune, type Store } from '../store';
 import { type Component, changed, h, setHidden, setText } from './dom';
 import { errorText } from './messages';
 
@@ -24,6 +24,14 @@ export function createStation(store: Store): Component {
   ]);
 
   retune.addEventListener('click', () => store.retune());
+
+  // A GHOST_LISTENER anomaly shows one listener too many (blinking); the real
+  // count in state is untouched.
+  function drawListeners(state: ClientState, nowMs: number): void {
+    const shown = displayedListenerCount(state, nowMs);
+    setText(listeners, `청취자 ${shown ?? '—'}명`);
+    listeners.classList.toggle('ghost', shown !== null && shown !== state.listeners);
+  }
 
   return {
     element,
@@ -57,12 +65,11 @@ export function createStation(store: Store): Component {
         }
         setText(tuneStatus, status);
       }
-      if (changed(state, previous, 'listeners')) {
-        setText(listeners, `청취자 ${state.listeners ?? '—'}명`);
-      }
+      if (changed(state, previous, 'listeners')) drawListeners(state, Date.now());
       if (changed(state, previous, 'queueLength')) {
         setText(queue, `대기 사연 ${state.queueLength ?? '—'}건`);
       }
     },
+    tick: drawListeners,
   };
 }
