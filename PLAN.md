@@ -379,14 +379,23 @@ main이 깐 공통 토대 (2026-12-11):
 
 담당: `apps/client/src/admin/` 안(`admin.html` 본문 조정은 허용). `src/store`, `src/ui`, `src/audio`, `vite.config.ts`, 서버, contracts는 수정하지 않는다. `src/ui/messages.ts` 같은 기존 파일의 상수는 import해서 읽기만 한다.
 
-- [ ] `api.ts`: fetch 래퍼(토큰 헤더, 결과를 ok / disabled(404) / unauthorized(401) / unavailable(503) / network로 나눔, fetch 주입 가능)
-- [ ] `poller.ts`: setTimeout 사슬로 2초마다(응답이 오면 다음 예약이라 느린 요청이 겹치지 않음), stop 가능, 실패해도 계속, 타이머·fetch 주입
-- [ ] `view-model.ts`(순수): 스냅샷 + 받은 시각 + now → 화면 행. 남은 시간은 `receivedAt + remainingMs - now`(0 아래로 안 감), 시각은 KST, 종류 한국어 이름, 혼자 머문 시간이 `ghostAloneThresholdMs`를 넘었는지, "마지막 갱신 n초 전", 연속 실패 시 stale
-- [ ] `render.ts`(DOM), `main.ts`(배선: 토큰 입력 폼 → sessionStorage, 401이면 폼 다시, 404면 "서버에 ADMIN_TOKEN이 없음: ADMIN_TOKEN=dev-admin pnpm dev" 안내, 1초마다 남은 시간만 다시 그림), `admin.css`(기존 style.css 수준, 디자인은 맨 마지막 단계)
-- [ ] 화면: 상단 요약(청취자 합, 활성 주파수, 대기 사연, 송출 중, 갱신 상태) / 주파수 표(주파수, 청취자, 대기열, 송출 중 사연 앞부분과 남은 시간, 진행 중 이상 현상) / 이상 현상 상태(진행 중 + 남은 시간, 쿨다운 표 카운트다운, 전체 알림 쿨다운, 혼자 머문 시간과 기준, tick 주기와 timeScale) / 이력 표(KST 시각, 주파수, 종류, ruleId, 청취자 수, rumor 여부, 문장, Mongo 실패면 "이력을 불러오지 못함(사유)")
-- [ ] 테스트(Vitest): 순수 함수·poller·api(가짜 fetch, 가짜 타이머), 계약 타입으로 만든 fixture
+- [x] `api.ts`: fetch 래퍼(토큰 헤더, 결과를 ok / disabled(404) / unauthorized(401) / unavailable(503) / network로 나눔, fetch 주입 가능)
+  - `fetchSnapshot(token, { fetch, now, historyLimit })` → `{ kind: 'ok', snapshot, receivedAt }` 등. `receivedAt`은 fetch가 응답을 돌려준 직후의 브라우저 시각. 그 밖의 상태 코드, JSON 파싱 실패, 최소 모양 검사(`generatedAt`·`totals`·`frequencies`·`events`·`history`) 실패는 `network`(reason 포함).
+- [x] `poller.ts`: setTimeout 사슬로 2초마다(응답이 오면 다음 예약이라 느린 요청이 겹치지 않음), stop 가능, 실패해도 계속, 타이머·fetch 주입
+  - `createPoller({ load, onResult, intervalMs, timers })`. unauthorized·disabled면 멈추고 `onResult(result, { consecutiveFailures, stopped: true })`. stop()은 두 번 불러도 안전하고 진행 중이던 응답은 버린다(세대 번호). load가 throw하면 network로 취급.
+- [x] `view-model.ts`(순수): 스냅샷 + 받은 시각 + now → 화면 행. 남은 시간은 `receivedAt + remainingMs - now`(0 아래로 안 감), 시각은 KST, 종류 한국어 이름, 혼자 머문 시간이 `ghostAloneThresholdMs`를 넘었는지, "마지막 갱신 n초 전", 연속 실패 시 stale
+  - `buildAdminView(snapshot, receivedAt, now, consecutiveFailures)`. 시각은 `Intl.DateTimeFormat`(`Asia/Seoul`)으로 `MM-DD HH:mm:ss`라 머신 TZ와 무관. 종류 이름은 `ui/messages.ts`의 `ANOMALY_NAME`(모르는 kind는 원문), 카운트다운은 `formatRemaining`. 쿨다운·rumor 쿨다운이 0이 되면 "준비됨", 진행 중 이상 현상이 0이 되면 줄 긋기(다음 스냅샷에서 서버가 뺌). 혼자 머문 시간은 `aloneForMs + (now - receivedAt)`, 기준 이상이면 "다음 판정에서 발화 가능". 송출 중 사연은 앞 30자 + `…`. 연속 실패 2회 이상이면 stale.
+- [x] `render.ts`(DOM), `main.ts`(배선: 토큰 입력 폼 → sessionStorage, 401이면 폼 다시, 404면 "서버에 ADMIN_TOKEN이 없음: ADMIN_TOKEN=dev-admin pnpm dev" 안내, 1초마다 남은 시간만 다시 그림), `admin.css`(기존 style.css 수준, 디자인은 맨 마지막 단계)
+  - 노드는 한 번만 만들고 `setText`·class 토글·키 기반 행 재사용으로 바뀐 칸만 쓴다(`ui/dom.ts`의 `h`·`setText`·`setHidden` 재사용). sessionStorage 키는 `frequency.adminToken` 하나, "토큰 비우기" 버튼. 401이면 저장된 토큰을 지우고 "토큰이 틀림"과 폼, 404면 안내와 폼(토큰은 남김). 503·network는 마지막 데이터를 그대로 두고 상단 경고, 폴링 계속. 1초 `setInterval`은 마지막 스냅샷으로 view를 다시 계산해 그릴 뿐 요청하지 않는다. 스타일은 `ui/style.css`를 그대로 불러오고 `admin.css`에 표만 추가.
+  - 빌드 확인: `dist/admin.html`이 생기고 admin 번들에는 socket.io가 없다.
+- [x] 화면: 상단 요약(청취자 합, 활성 주파수, 대기 사연, 송출 중, 갱신 상태) / 주파수 표(주파수, 청취자, 대기열, 송출 중 사연 앞부분과 남은 시간, 진행 중 이상 현상) / 이상 현상 상태(진행 중 + 남은 시간, 쿨다운 표 카운트다운, 전체 알림 쿨다운, 혼자 머문 시간과 기준, tick 주기와 timeScale) / 이력 표(KST 시각, 주파수, 종류, ruleId, 청취자 수, rumor 여부, 문장, Mongo 실패면 "이력을 불러오지 못함(사유)")
+  - 요약에 서버 시각(`generatedAt`, KST)도 함께 보인다. 실제 서버로 확인하는 것은 admin 병합 후.
+- [x] 테스트(Vitest): 순수 함수·poller·api(가짜 fetch, 가짜 타이머), 계약 타입으로 만든 fixture
+  - `api.spec.ts`, `poller.spec.ts`, `view-model.spec.ts`, fixture는 `src/admin/testing/fixtures.ts`. 클라이언트 테스트 118개(그중 admin 신규 46개). render·main은 DOM이라 테스트 대상이 아니다.
 
 요청:
+
+- (낮음, 9단계 이후) `ui/messages.ts`가 `import type { SubmitBlock } from '../store'`를 갖고 있어 관리자 페이지가 `ANOMALY_NAME`을 가져올 때 store 타입을 간접 참조한다(런타임 코드는 번들에 들어가지 않음). `ANOMALY_NAME`·`formatRemaining`을 store를 모르는 파일로 옮기면 경계가 더 깔끔하다.
 
 ## 후속 작업
 
