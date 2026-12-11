@@ -24,7 +24,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/server/**/*.ts'],
+    files: ['apps/server/**/*.ts', 'apps/loadtest/**/*.ts'],
     languageOptions: { globals: globals.node },
   },
   {

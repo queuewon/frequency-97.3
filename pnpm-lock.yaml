@@ -216,6 +216,21 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
 
+  apps/loadtest:
+    dependencies:
+      '@frequency/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      ioredis:
+        specifier: ^6.1.1
+        version: 6.1.1(supports-color@8.1.1)
+      mongodb:
+        specifier: ^7.9.1
+        version: 7.9.1
+      socket.io-client:
+        specifier: ^4.8.4
+        version: 4.8.4(supports-color@8.1.1)
+
   apps/server:
     dependencies:
       '@frequency/contracts':

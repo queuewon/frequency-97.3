@@ -535,8 +535,33 @@ main이 깐 공통 토대 (2026-12-11):
 예상과 다른 점:
 
 - 38 첫 실행은 20번 모두 "이벤트만"으로 와서 경쟁 창을 실제로 건드리지 못했다(**스크립트 문제**). 제출 시점을 0~20ms 무작위로 흔들게 고친 뒤 세 경로가 모두 나왔다.
-- 41 실행 인자에 없는 항목 `21`을 넣어 "scenario threw" FAIL 1건이 찍혔다(**스크립트 실행 실수**, 항목 21은 없다. 7단계 회귀 묶음 이름).
+- 41 실행 인자에 없는 항목 `21`을 넣어 "scenario threw" FAIL 1건이 찍혔다(**스크립트 실행 실수**, `run.ts`에 항목 21은 없다).
 - 40: Mongo 실패 로그가 줄 수로는 적지만 오류 객체 전체(TopologyDescription)를 찍어 양이 많다(**서버 로그 형식 문제**, resilience '요청:' broadcast 항목과 같은 성격). 8번 회귀에서 completeAir 실패 재시도 간격은 약 8초(3초 실패 + 5초 대기).
+
+### 장애 시나리오 결과
+
+도구: `apps/loadtest`(`@frequency/loadtest`, dev 스크립트 없음). `pnpm --filter loadtest start <c1|c2|c3|c4|kill-redis|…>`로 실행하고, 결과는 콘솔 표와 `apps/loadtest/results/<시나리오>-<시각>.json`(gitignore)에 남는다. 서버는 `apps/server/dist/main.js`를 자식 프로세스로 띄우고 PORT 3999, Redis db15, Mongo `frequency_itest`만 쓴다. 비우기 전에 `CLIENT INFO`의 `db=15`와 DB 이름을 확인하고 아니면 거부한다. 기동 대기는 itest와 같다(로그 확인 + 실제 Socket.IO 연결, 15초). 컨테이너 정지는 `withStopped`가 finally에서 항상 다시 띄우고, CLI가 끝날 때 한 번 더 `docker compose start`와 응답 확인을 한다. 이벤트 이름·페이로드 타입은 contracts에서만 가져온다.
+
+| #   | 시나리오                                                                | 판정 | 장애 중                                                                                                                                                                                                                                        | 복구 후                                                                                                                                                                                                                                            |
+| --- | ----------------------------------------------------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | Redis 20초 정지(청취자 30명/3개 주파수, 셋 다 송출 중)                  | 통과 | tune INTERNAL p50 221 / max 2008ms, submit INTERNAL max 2006ms, 관리자 503 max 2009ms. 프로세스 생존. `Redis connection error` 1줄. 22초 동안 WARN/ERROR 72줄(EventService 39, AppGateway 16, BroadcastService 12, AdminController 4, Redis 1) | `Redis connection restored` 1줄. 시작 4.9초 뒤 첫 tune 성공, 6.8초 뒤 송출 재개. 관리자 청취자 31 = 실제 31(어긋남 없음)                                                                                                                           |
+| C2  | Mongo 20초 정지(청취자 10명, 대기열 5개)                                | 통과 | submit INTERNAL p50 3018 / max 3359ms. tune 7~9ms 정상. 104.4 이상 현상 판정 정상(WHISPER 수신, 이력 쓰기만 경고). completeAir 실패 error 4줄(메시지 + 스택)                                                                                   | 대기열 끝까지 송출(복구 후 18.8초), 5개 모두 송출·airedAt, 유실 0, 중복 0, in-flight에 남은 id 없음. submit 정상                                                                                                                                   |
+| C3  | 서버 kill -9 → 즉시 재기동(청취자 30명 자동 재접속, 송출 중 + 대기열 3) | 통과 | —                                                                                                                                                                                                                                              | 서버 준비 427ms, 30개 소켓 모두 재접속·재tune(kill 기준 p50 645 / max 1408ms). 30개 모두 story:snapshot, 99.1 10개 모두 onAir 다시 받음. 송출 중이던 사연이 되돌아가 다시 송출됨. 유실 0, 중복 송출 1건(그 in-flight 사연, at-least-once 설계대로) |
+| C4  | 불안정 네트워크 60초(소켓 20개, 1~5초마다 `engine.close()`)             | 통과 | 강제 끊김 353회, 재tune 353회 모두 성공(p95 6ms)                                                                                                                                                                                               | 끝난 뒤 46ms 만에 관리자 청취자 = 실제 20(주파수별도 일치). 각 소켓의 마지막 radio:listeners = 실제. 같은 clientRequestId 재전송 353회 중 duplicate 333, 문서는 clientRequestId당 1개(중복 0)                                                      |
+
+실패한 시나리오가 없어 Jest 재현 테스트로 옮길 항목은 없다. 관찰한 것:
+
+- C1 복구 4.9초는 ioredis 재연결 백오프(최대 5초 + jitter) 때문으로 본다. Redis가 다시 뜬 뒤 다음 재연결 시도까지 기다린다. 줄이려면 retryStrategy 상한을 낮추면 되지만 장애 중 재연결 시도가 늘어난다(지금 값 유지 제안).
+- C1에서 Redis 재시작 뒤에도 청취자 수가 맞았다. redis:7 기본 설정이 종료 때 RDB를 저장해 키가 되살아났기 때문으로 본다(dbsize 47). `commandTimeout`으로 실패한 쓰기가 나중에 반영될 수 있다는 리뷰 지적은 이번 실행에서는 어긋남으로 나타나지 않았다.
+- C1 장애 22초 동안 WARN/ERROR 72줄: EventService tick 실패 warn이 가장 많다(EVENT_TICK_MS 500, 주파수 3개). resilience '요청:'의 로그 양 문제가 실제로 확인됐다.
+
+### 후속(10단계 후보)
+
+- 로그 양: broadcast `claim`/`completeAir` 실패를 한 줄로(스택·TopologyDescription 제외), 연속 실패는 첫 번째만 error, 복구 한 줄. event tick 실패 warn을 tick 단위로 묶기. (resilience 요청 1·2, C1·40번에서 확인)
+- 기동 때 Mongo가 꺼져 있으면 Mongo가 살아나도 복구되지 않음(mongoose 첫 연결 실패 후 재시도 없음, 연산은 bufferTimeoutMS 10초). serverSelectionTimeoutMS 3초로 여유가 줄었으므로 `pnpm infra:up` 직후 `pnpm dev`에서 생길 수 있다. 첫 연결 재시도 또는 bufferTimeoutMS 조정. (resilience 요청 4)
+- `radio.cleanup.ts`의 `PURGE_TIMEOUT_MS` 주석 갱신, `infra/redis/redis.module.ts` 주석의 테스트 파일 이름(`redis.options.spec.ts`) 고치기.
+- tune 경로의 Redis 왕복이 순차 4~5회다. Redis가 EVAL 직후 멈추는 경우 최악 약 10초로 5초 ack를 넘는다. anomaly GET과 snapshot MULTI를 병렬로 읽고 emit만 순서대로 하거나, tune 알림 단계 전체에 시간 상한을 둔다.
+- C1 복구 시간(4.9초)을 줄일지: ioredis retryStrategy 상한 조정 검토.
 
 ## 후속 작업
 

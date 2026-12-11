@@ -10,3 +10,6 @@ coverage/
 
 .claude/worktrees/
 CLAUDE.local.md
+
+# loadtest results (apps/loadtest)
+apps/loadtest/results/
