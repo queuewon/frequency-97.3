@@ -239,6 +239,16 @@ function reduceServerEvent(state: ClientState, event: ServerEvent): ClientState 
         queueLength: event.payload.queueLength,
         recentSubmitted: mergeRecentSubmitted([event.payload], state.recentSubmitted),
       };
+    case StoryEvent.Snapshot:
+      // Arrives before the tune ack (accepted through pendingTune, like listeners
+      // and onAir); tuneAcked leaves recentSubmitted alone. Merged, not replaced:
+      // a story:submitted may overtake the snapshot the server read earlier.
+      // queueLength takes the snapshot value; the next event corrects it.
+      return {
+        ...state,
+        queueLength: event.payload.queueLength,
+        recentSubmitted: mergeRecentSubmitted(state.recentSubmitted, event.payload.recent),
+      };
     case BroadcastEvent.OnAir:
       return { ...state, onAir: event.payload, queueLength: event.payload.queueLength };
     case BroadcastEvent.Ended:

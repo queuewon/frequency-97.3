@@ -8,6 +8,7 @@ import {
   RadioEvent,
   type RumorPayload,
   StoryEvent,
+  type StorySnapshotPayload,
   type StorySubmittedPayload,
 } from '@frequency/contracts';
 import type { ServerEvent } from '../connection';
@@ -59,6 +60,13 @@ export function submittedPayload(
 
 export function submitted(overrides: Partial<StorySubmittedPayload> = {}): ServerEvent {
   return { type: StoryEvent.Submitted, payload: submittedPayload(overrides) };
+}
+
+export function snapshot(overrides: Partial<StorySnapshotPayload> = {}): ServerEvent {
+  return {
+    type: StoryEvent.Snapshot,
+    payload: { frequency: 97.3, queueLength: 0, recent: [], ...overrides },
+  };
 }
 
 export function anomalyPayload(overrides: Partial<AnomalyPayload> = {}): AnomalyPayload {

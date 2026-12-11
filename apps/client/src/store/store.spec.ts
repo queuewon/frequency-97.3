@@ -10,7 +10,16 @@ import { canRetrySubmit, needsRetune, submitBlock } from './selectors';
 import { ClientErrorCode } from './state';
 import { createStore, type Store, TUNE_DEBOUNCE_MS } from './store';
 import { FakeConnection } from './testing/fake-connection';
-import { anomaly, ended, listeners, onAir, rumor, submitted } from './testing/fixtures';
+import {
+  anomaly,
+  ended,
+  listeners,
+  onAir,
+  rumor,
+  snapshot,
+  submitted,
+  submittedPayload,
+} from './testing/fixtures';
 
 // Let promise callbacks (ack handlers) run.
 async function flush(): Promise<void> {
@@ -270,6 +279,69 @@ describe('reconnect', () => {
     expect(store.getState().wantedFrequency).toBe(100);
     connection.setConnected(true);
     expect(connection.lastTune().payload).toEqual({ frequency: 100 });
+  });
+});
+
+describe('story:snapshot', () => {
+  const recent = [
+    submittedPayload({ storyId: 'b', submittedAt: '2026-12-11T00:00:02.000Z' }),
+    submittedPayload({ storyId: 'a', submittedAt: '2026-12-11T00:00:01.000Z' }),
+  ];
+
+  it('fills the station from the snapshot sent before the ack and keeps it after the ack', async () => {
+    connection.setConnected(true);
+    store.tuneNow();
+    connection.emit(listeners(97.3, 2));
+    connection.emit(snapshot({ queueLength: 2, recent }));
+    connection.lastTune().resolve(okTune(97.3));
+    await flush();
+    const state = store.getState();
+    expect(state.tunedFrequency).toBe(97.3);
+    expect(state.queueLength).toBe(2);
+    expect(state.recentSubmitted.map((s) => s.storyId)).toEqual(['b', 'a']);
+  });
+
+  it('ignores the snapshot of the frequency we are tuning away from', async () => {
+    await tunedIn();
+    store.setDial(100);
+    store.tuneNow();
+    connection.emit(snapshot({ frequency: 97.3, queueLength: 4, recent }));
+    expect(store.getState().queueLength).toBeNull();
+    expect(store.getState().recentSubmitted).toHaveLength(0);
+    connection.emit(snapshot({ frequency: 100, queueLength: 1, recent: [] }));
+    expect(store.getState().queueLength).toBe(1);
+  });
+
+  it('keeps a story:submitted that overtook the snapshot', async () => {
+    connection.setConnected(true);
+    store.tuneNow();
+    connection.emit(
+      submitted({ storyId: 'c', submittedAt: '2026-12-11T00:00:03.000Z', queueLength: 3 }),
+    );
+    connection.emit(snapshot({ queueLength: 2, recent }));
+    connection.lastTune().resolve(okTune(97.3));
+    await flush();
+    expect(store.getState().recentSubmitted.map((s) => s.storyId)).toEqual(['c', 'b', 'a']);
+  });
+
+  it('refills recent submissions after a reconnect re-tune', async () => {
+    await tunedIn();
+    connection.emit(snapshot({ queueLength: 2, recent }));
+    expect(store.getState().recentSubmitted).toHaveLength(2);
+
+    connection.setConnected(false);
+    expect(store.getState().recentSubmitted).toHaveLength(0);
+    expect(store.getState().queueLength).toBeNull();
+
+    connection.setConnected(true);
+    expect(connection.tuneCalls).toHaveLength(2);
+    connection.emit(snapshot({ queueLength: 1, recent: recent.slice(0, 1) }));
+    connection.lastTune().resolve(okTune(97.3));
+    await flush();
+    const state = store.getState();
+    expect(state.tunedFrequency).toBe(97.3);
+    expect(state.queueLength).toBe(1);
+    expect(state.recentSubmitted.map((s) => s.storyId)).toEqual(['b']);
   });
 });
 
