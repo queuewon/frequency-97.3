@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { defineConfig } from 'vitest/config';
 
 // Dev server target for the Socket.IO proxy. Override with SERVER_URL.
@@ -15,6 +16,22 @@ export default defineConfig({
       '/socket.io': {
         target: serverUrl,
         ws: true,
+      },
+      // Admin REST API (GET /api/admin/snapshot), same-origin for the same
+      // reason. Only /api is proxied: proxying /admin would also send the
+      // /admin.html page request to the server.
+      '/api': {
+        target: serverUrl,
+      },
+    },
+  },
+  build: {
+    // Two pages in one app: the radio (index.html) and the admin screen
+    // (admin.html, code in src/admin/, REST polling, no radio store).
+    rollupOptions: {
+      input: {
+        main: resolve(import.meta.dirname, 'index.html'),
+        admin: resolve(import.meta.dirname, 'admin.html'),
       },
     },
   },
