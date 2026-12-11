@@ -204,24 +204,31 @@ main이 깐 공통 토대 (2026-12-11):
 
 담당: `apps/server/src/event/`, 이번 단계에 한해 `gateway/app.gateway.ts`의 이상 현상 연결(관련 spec 포함). contracts와 다른 서버 모듈은 수정하지 않는다.
 
-- [ ] 순수 함수 구현과 테스트(`event.domain.spec.ts`)
-  - `isWithinKstHours`: KST 경계 02:59 / 03:00 / 03:59 / 04:00
-  - `matchRules`: 주파수 조건, minListeners, 혼자 머문 시간 경계(scale 반영), 뒤집기 대상, 표 순서
-  - `isReversalTarget`, `pickLine`(같은 id → 같은 문장)
+- [x] 순수 함수 구현과 테스트(`event.domain.spec.ts`)
+  - `isWithinKstHours`: KST 경계 02:59 / 03:00 / 03:59 / 04:00, UTC 자정 넘김. `getTime() + 9h`의 `getUTCHours`로 계산해 서버 TZ와 무관
+  - `matchRules`: 주파수 조건, minListeners, 혼자 머문 시간 경계(정확히 60초면 맞음, scale 반영), 뒤집기 대상, 표 순서
+  - `isReversalTarget`, `pickLine`(같은 id → 같은 문장): FNV-1a 32bit 해시(broadcast `pickVoiceId`와 같은 방식, event 안에 따로 둠)
   - `maskFrequency`: 숫자 하나만 가리고 점은 유지
+    - 공개 범위(87.5~108.0, 0.1 단위)에서 가린 자리에 0~9를 넣어 나오는 유효 주파수가 2개 이상인 자리만 가린다(`maskCandidates`, 예: `▒7.3`·`108.▒`처럼 하나로 복원되는 자리는 안 가림). 일의 자리는 206개 주파수 모두에서 후보라 후보가 없는 경우는 없다(전 범위 테스트로 확인).
   - `activeKey` / `cooldownKey`는 `formatFrequency` 사용, `parseTimeScale`은 `BROADCAST_DURATION_SCALE`과 같은 규칙
-- [ ] Lua 스크립트: active 있으면 busy, 쿨다운 SET NX 실패면 cooldown, 성공하면 active SET 후 fired
-- [ ] 서비스 판정 흐름: 맞는 규칙을 표 순서대로 시도한다. busy면 중단하고, cooldown이면 다음 규칙으로 간다. 발화하면 구독자에게 `onAnomaly` → 전체 쿨다운을 잡았으면 `onRumor` → Mongo 기록 순서로 처리한다. Mongo 실패는 경고 한 줄만 남긴다.
-- [ ] 주파수별 청취자 수와 1명이 된 시각 기록(1명이 아니게 되면 초기화, 0이면 목록에서 뺌)
-- [ ] 송출 상태는 `BroadcastService.getCurrent`로 읽는다
-- [ ] tick: setInterval + unref, `onModuleDestroy`에서 정리, 겹친 tick 무시. 시계와 tick 주기를 주입할 수 있게
-- [ ] `getActive`, `subscribe`, `listRecent` 구현
-- [ ] gateway 연결
-  - `radio:listeners` 방송 직후 `notifyListeners`: tune한 새 주파수와 떠난 주파수, disconnect, untune 모두
-  - tune 성공 후 `getActive`가 있으면 그 소켓에만 `event:anomaly`(ack보다 먼저)
-  - `subscribe`: `onAnomaly`는 room 방송, `onRumor`는 `server.emit`으로 전체 방송
+  - 추가: `scaleMs(base, scale)` = `max(1, round(base × scale))` (PX와 durationMs는 양의 정수)
+- [x] Lua 스크립트(`event.scripts.ts`의 `FIRE_ANOMALY_SCRIPT`): active 있으면 `'busy'`, 쿨다운 SET NX 실패면 `'cooldown'`, 성공하면 active SET 후 `'fired'`
+- [x] 서비스 판정 흐름: 맞는 규칙을 표 순서대로 시도한다. busy면 중단하고, cooldown이면 다음 규칙으로 간다. 발화하면 구독자에게 `onAnomaly` → 전체 쿨다운을 잡았으면 `onRumor` → Mongo 기록 순서로 처리한다. Mongo 실패는 경고 한 줄만 남긴다.
+  - payload는 시도마다 만들어 Lua에 넘긴다(anomalyId = `randomUUID`, message = `pickLine(lines, anomalyId)`). rumor의 frequencyHint·message는 rumorId로 고른다.
+  - Redis/getCurrent 실패도 경고 한 줄이고 판정만 건너뛴다. `notifyListeners`는 throw하지 않고, 내부 판정 Promise는 reject하지 않는다.
+- [x] 주파수별 청취자 수와 1명이 된 시각 기록(1명이 아니게 되면 초기화, 0이면 목록에서 뺌). 1→1로 다시 알려 오면 시각을 유지한다.
+- [x] 송출 상태는 `BroadcastService.getCurrent`로 읽는다
+- [x] tick: setInterval + unref, `onModuleDestroy`에서 정리, 겹친 tick 무시. 시계와 tick 주기를 주입할 수 있게
+  - 주입: `EventServiceOptions { now, tickMs, timeScale }`(`@Optional() @Inject(EVENT_SERVICE_OPTIONS)`, provider는 등록하지 않아 운영에서는 환경변수 기본값)
+- [x] 판정 시점 (c) 추가 (사용자 결정, 2026-12-11): 확정 설계의 (a)·(b) 다음에, 사연이 송출을 시작할 때(`BroadcastService.subscribe`의 `onAir`) 그 주파수를 판정한다. 송출은 8~45초인데 tick이 30초라 `reversed-broadcast`가 거의 터지지 않았기 때문이다. 청취자 수를 아는(추적 중인) 주파수만 판정한다. 판정은 Redis를 기다린 뒤 알리므로 room에는 항상 `broadcast:onAir` 다음에 `event:anomaly`가 간다. broadcast 모듈 코드는 그대로다.
+- [x] `getActive`, `subscribe`, `listRecent` 구현
+- [x] gateway 연결
+  - `radio:listeners` 방송 직후 `notifyListeners`(방송한 frequency·count 그대로): `broadcastListeners` 한 곳에 넣어 tune한 새 주파수와 떠난 주파수, disconnect, untune 모두 지난다. 방송이 실패하면 알리지 않는다.
+  - tune 성공 후 `getActive`가 있으면 그 소켓에만 `event:anomaly`. 순서: radio:listeners → broadcast:onAir → event:anomaly → ack
+  - `subscribe`: `onAnomaly`는 room 방송, `onRumor`는 `server.emit`으로 전체 방송. `onModuleDestroy`에서 해제
   - 모두 best effort라 tune ack에는 영향 없음
-- [ ] 단위 테스트: Redis mock, Mongo model mock, 가짜 타이머
+- [x] 단위 테스트: Redis mock(Lua 의미를 동기 실행으로 흉내 낸 가짜 eval), Mongo model mock, 가짜 타이머
+  - 한 주파수 동시 판정 → 하나만 발화하는 것은 가짜 eval 수준까지만 확인했다. 실제 Lua 원자성·TTL은 병합 후 통합 확인에서 본다.
 
 요청: 없음
 

@@ -1,26 +1,36 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
+  AnomalyEvent,
+  AnomalyKind,
+  type AnomalyPayload,
   BroadcastEvent,
   type BroadcastOnAirPayload,
   CommonErrorCode,
   RadioErrorCode,
   RadioEvent,
+  type RumorPayload,
   StoryErrorCode,
   StoryEvent,
   type StorySubmittedPayload,
 } from '@frequency/contracts';
 import type { Socket } from 'socket.io';
 import { type BroadcastListener, BroadcastService } from '../broadcast';
+import { type AnomalyListener, EventService } from '../event';
 import { RadioService } from '../radio';
 import { StoryService } from '../story';
 import { AppGateway } from './app.gateway';
 
+// room '*' = this.server.emit (every connected socket).
 type Emitted = { room: string; event: string; payload: unknown };
 
 function createFakeServer() {
   const emitted: Emitted[] = [];
   const server = {
+    emit: (event: string, payload: unknown) => {
+      emitted.push({ room: '*', event, payload });
+      return true;
+    },
     to: (room: string) => ({
       emit: (event: string, payload: unknown) => {
         emitted.push({ room, event, payload });
@@ -93,6 +103,12 @@ describe('AppGateway', () => {
     getCurrent: jest.fn<BroadcastOnAirPayload | null, [number]>(),
     subscribe: jest.fn<() => void, [BroadcastListener]>(),
   };
+  const unsubscribeEvent = jest.fn<void, []>();
+  const event = {
+    notifyListeners: jest.fn<void, [number, number]>(),
+    getActive: jest.fn<Promise<AnomalyPayload | null>, [number]>(),
+    subscribe: jest.fn<() => void, [AnomalyListener]>(),
+  };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -102,6 +118,8 @@ describe('AppGateway', () => {
     );
     broadcast.getCurrent.mockReturnValue(null);
     broadcast.subscribe.mockReturnValue(unsubscribe);
+    event.getActive.mockResolvedValue(null);
+    event.subscribe.mockReturnValue(unsubscribeEvent);
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -109,6 +127,7 @@ describe('AppGateway', () => {
         { provide: RadioService, useValue: radio },
         { provide: StoryService, useValue: story },
         { provide: BroadcastService, useValue: broadcast },
+        { provide: EventService, useValue: event },
       ],
     }).compile();
 
@@ -658,6 +677,167 @@ describe('AppGateway', () => {
       expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
       expect(warn).toHaveBeenCalledTimes(1);
       expect(broadcast.kick).toHaveBeenCalledWith(97.3);
+    });
+  });
+
+  describe('anomaly wiring', () => {
+    const anomaly: AnomalyPayload = {
+      anomalyId: 'anomaly-1',
+      frequency: 97.3,
+      kind: AnomalyKind.Reversed,
+      message: 'line',
+      storyId: 'story-1',
+      startedAt: '2026-12-10T00:00:05.000Z',
+      durationMs: 10_000,
+    };
+    const rumor: RumorPayload = {
+      rumorId: 'rumor-1',
+      frequencyHint: '9▒.3',
+      message: '…무언가 수신되었습니다.',
+      startedAt: '2026-12-10T00:00:05.000Z',
+      durationMs: 5000,
+    };
+    const onAir = { storyId: 'story-1', frequency: 97.3 } as BroadcastOnAirPayload;
+
+    it('notifies the judge with the counts it broadcast for both frequencies on tune', async () => {
+      radio.tune.mockResolvedValue(tuned(97.3, 101.1));
+
+      await gateway.handleTune(asSocket(createFakeSocket()), { frequency: 97.3 });
+
+      expect(event.notifyListeners.mock.calls).toEqual([
+        [101.1, 0],
+        [97.3, 2],
+      ]);
+      // Right after each radio:listeners broadcast.
+      expect(emitted).toHaveLength(2);
+    });
+
+    it('notifies on a same-frequency re-tune, untune compensation and disconnect', async () => {
+      radio.tune.mockResolvedValue(tuned(97.3, 97.3));
+      await gateway.handleTune(asSocket(createFakeSocket('a')), { frequency: 97.3 });
+      expect(event.notifyListeners.mock.calls).toEqual([[97.3, 2]]);
+
+      event.notifyListeners.mockClear();
+      const socket = createFakeSocket('b');
+      radio.tune.mockResolvedValue(tuned(97.3, 101.1));
+      radio.leave.mockResolvedValue(97.3);
+      socket.join.mockRejectedValueOnce(new Error('adapter down'));
+      await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+      expect(event.notifyListeners.mock.calls.sort()).toEqual([
+        [101.1, 0],
+        [97.3, 2],
+      ]);
+
+      event.notifyListeners.mockClear();
+      await gateway.handleDisconnect(asSocket(createFakeSocket('c')));
+      expect(event.notifyListeners.mock.calls).toEqual([[97.3, 2]]);
+    });
+
+    it('does not notify when the listener count could not be read', async () => {
+      radio.tune.mockResolvedValue(tuned(97.3));
+      radio.getListeners.mockRejectedValue(new Error('redis down'));
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      await gateway.handleTune(asSocket(createFakeSocket()), { frequency: 97.3 });
+
+      expect(event.notifyListeners).not.toHaveBeenCalled();
+    });
+
+    it('still acks ok and broadcasts when notifyListeners throws', async () => {
+      radio.tune.mockResolvedValue(tuned(97.3, 101.1));
+      event.notifyListeners.mockImplementation(() => {
+        throw new Error('judge bug');
+      });
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const ack = await gateway.handleTune(asSocket(createFakeSocket()), { frequency: 97.3 });
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(emitted.map((e) => e.room)).toEqual(['freq:101.1', 'freq:97.3']);
+      expect(warn).toHaveBeenCalledTimes(2);
+    });
+
+    it('sends the running anomaly only to the tuning socket, after onAir and before the ack', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      broadcast.getCurrent.mockReturnValue(onAir);
+      const active = deferred<AnomalyPayload | null>();
+      event.getActive.mockReturnValue(active.promise);
+
+      let acked = false;
+      const pending = gateway.handleTune(asSocket(socket), { frequency: 97.3 }).then((ack) => {
+        acked = true;
+        return ack;
+      });
+      await flush();
+      expect(event.getActive).toHaveBeenCalledWith(97.3);
+      expect(acked).toBe(false);
+
+      active.resolve(anomaly);
+      const ack = await pending;
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(socket.emit.mock.calls).toEqual([
+        [BroadcastEvent.OnAir, onAir],
+        [AnomalyEvent.Anomaly, anomaly],
+      ]);
+      expect(emitted.map((e) => e.event)).toEqual([RadioEvent.Listeners]);
+    });
+
+    it('sends no anomaly when none is running', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+
+      await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(event.getActive).toHaveBeenCalledWith(97.3);
+      expect(socket.emit).not.toHaveBeenCalled();
+    });
+
+    it('still acks ok when getActive fails', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      event.getActive.mockRejectedValue(new Error('redis down'));
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(socket.emit).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not look up the running anomaly when the tune fails', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      radio.leave.mockResolvedValue(97.3);
+      socket.join.mockRejectedValueOnce(new Error('adapter down'));
+
+      await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(event.getActive).not.toHaveBeenCalled();
+    });
+
+    it('relays onAnomaly to the frequency room and onRumor to every socket', () => {
+      gateway.onModuleInit();
+      expect(event.subscribe).toHaveBeenCalledTimes(1);
+      const listener = event.subscribe.mock.calls[0][0];
+
+      listener.onAnomaly(anomaly);
+      listener.onRumor(rumor);
+
+      expect(emitted).toEqual([
+        { room: 'freq:97.3', event: AnomalyEvent.Anomaly, payload: anomaly },
+        { room: '*', event: AnomalyEvent.Rumor, payload: rumor },
+      ]);
+    });
+
+    it('unsubscribes from the judge on module destroy', () => {
+      gateway.onModuleInit();
+      gateway.onModuleDestroy();
+      gateway.onModuleDestroy();
+
+      expect(unsubscribeEvent).toHaveBeenCalledTimes(1);
     });
   });
 });

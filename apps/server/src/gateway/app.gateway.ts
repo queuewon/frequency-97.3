@@ -8,6 +8,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import {
+  AnomalyEvent,
   BroadcastEvent,
   type ClientToServerEvents,
   CommonErrorCode,
@@ -22,6 +23,7 @@ import {
 } from '@frequency/contracts';
 import type { Server, Socket } from 'socket.io';
 import { BroadcastService } from '../broadcast';
+import { EventService } from '../event';
 import { RadioService } from '../radio';
 import { StoryService } from '../story';
 import { isRadioTunePayload, isStorySubmitPayload } from './payload-guards';
@@ -43,6 +45,7 @@ export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDe
   // tune, submit and disconnect of one socket run one at a time in arrival order.
   private readonly queue = new SocketTaskQueue();
   private unsubscribeBroadcast: (() => void) | null = null;
+  private unsubscribeEvent: (() => void) | null = null;
 
   @WebSocketServer()
   private readonly server!: AppServer;
@@ -51,9 +54,10 @@ export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDe
     private readonly radio: RadioService,
     private readonly story: StoryService,
     private readonly broadcast: BroadcastService,
+    private readonly event: EventService,
   ) {}
 
-  // Relay the broadcast scheduler's events to the frequency room. Subscribed
+  // Relay the broadcast scheduler's and the anomaly judge's events. Subscribed
   // here rather than in afterInit so it does not depend on the WS adapter
   // lifecycle; this.server is only read when an event fires.
   onModuleInit(): void {
@@ -65,11 +69,22 @@ export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDe
         this.server.to(frequencyRoom(payload.frequency)).emit(BroadcastEvent.Ended, payload);
       },
     });
+    this.unsubscribeEvent = this.event.subscribe({
+      onAnomaly: (payload) => {
+        this.server.to(frequencyRoom(payload.frequency)).emit(AnomalyEvent.Anomaly, payload);
+      },
+      // Every connected socket, tuned or not.
+      onRumor: (payload) => {
+        this.server.emit(AnomalyEvent.Rumor, payload);
+      },
+    });
   }
 
   onModuleDestroy(): void {
     this.unsubscribeBroadcast?.();
     this.unsubscribeBroadcast = null;
+    this.unsubscribeEvent?.();
+    this.unsubscribeEvent = null;
   }
 
   // radio:tune — move the socket between frequency rooms and broadcast
@@ -88,9 +103,11 @@ export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDe
   // After radio.tune succeeds there are two steps:
   // 1. state change (room move): must match Redis, so a failure is compensated
   //    by untune() and answered with INTERNAL;
-  // 2. notification (radio:listeners, the on-air story to this socket, kick):
-  //    best effort; Redis and rooms are already consistent and the next
-  //    broadcast corrects the count, so the ack stays ok.
+  // 2. notification (radio:listeners, the on-air story to this socket, kick,
+  //    the running anomaly to this socket): best effort; Redis and rooms are
+  //    already consistent and the next broadcast corrects the count, so the
+  //    ack stays ok. Order to this socket: radio:listeners, broadcast:onAir,
+  //    event:anomaly, then the ack.
   private async tune(client: AppSocket, requested: number): Promise<RadioTuneAck> {
     let result: Awaited<ReturnType<RadioService['tune']>>;
     try {
@@ -119,7 +136,20 @@ export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDe
     // Joined above, so the tuning socket also receives the new count.
     await this.tryBroadcastListeners(frequency);
     this.tryJoinBroadcast(client, frequency);
+    await this.trySendActiveAnomaly(client, frequency);
     return ack;
+  }
+
+  // A socket that just tuned in gets the anomaly still running there (same
+  // anomalyId and startedAt). It may also get the same anomaly from the room
+  // broadcast; the client ignores duplicates by anomalyId. Best effort.
+  private async trySendActiveAnomaly(client: AppSocket, frequency: number): Promise<void> {
+    try {
+      const active = await this.event.getActive(frequency);
+      if (active) client.emit(AnomalyEvent.Anomaly, active);
+    } catch (err) {
+      this.logger.warn(`event:anomaly to ${client.id} failed: ${String(err)}`);
+    }
   }
 
   // A socket that just tuned in gets the story on air (if any) so it can join
@@ -241,8 +271,24 @@ export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDe
     }
   }
 
+  // Every path that changes a frequency's listeners (tune: left and new
+  // frequency, untune, disconnect) ends here, so the anomaly judge hears the
+  // same count that was broadcast.
   private async broadcastListeners(frequency: number): Promise<void> {
     const listeners = await this.radio.getListeners(frequency);
     this.server.to(frequencyRoom(frequency)).emit(RadioEvent.Listeners, listeners);
+    this.tryNotifyEvent(listeners.frequency, listeners.count);
+  }
+
+  // notifyListeners is fire-and-forget and should not throw; guarded anyway so
+  // the anomaly judge can never fail a tune ack or a radio:listeners broadcast.
+  private tryNotifyEvent(frequency: number, count: number): void {
+    try {
+      this.event.notifyListeners(frequency, count);
+    } catch (err) {
+      this.logger.warn(
+        `event notifyListeners for ${frequencyRoom(frequency)} failed: ${String(err)}`,
+      );
+    }
   }
 }
