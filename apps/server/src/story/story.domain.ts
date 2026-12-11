@@ -122,6 +122,13 @@ export function storyOnAirKey(frequency: number): string {
   return `story:onair:${formatFrequency(frequency)}`;
 }
 
+// Redis list of the frequency's most recent story:submitted payloads (JSON),
+// newest at the head (LPUSH), trimmed to STORY_RECENT_LIMIT. Read on tune for
+// story:snapshot. Same frequency formatting as storyQueueKey.
+export function storyRecentKey(frequency: number): string {
+  return `story:recent:${formatFrequency(frequency)}`;
+}
+
 // SCAN MATCH pattern for every in-flight list (startup recovery).
 export const STORY_ONAIR_KEY_PATTERN = 'story:onair:*';
 
@@ -205,6 +212,36 @@ export function toSubmittedPayload(story: StoredStory): StorySubmittedPayload {
     queueLength: story.queuePosition,
     submittedAt: story.submittedAt.toISOString(),
   };
+}
+
+// One story:recent:<freq> entry back into the payload it was stored from, or
+// null when it is not valid JSON of that shape (the caller skips it). Checks
+// every field so a corrupted entry never reaches a client.
+export function parseRecentEntry(raw: string): StorySubmittedPayload | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof value !== 'object' || value === null) return null;
+  const { storyId, frequency, nickname, queueLength, submittedAt } = value as Record<
+    string,
+    unknown
+  >;
+  if (
+    typeof storyId !== 'string' ||
+    typeof frequency !== 'number' ||
+    !Number.isFinite(frequency) ||
+    (nickname !== null && typeof nickname !== 'string') ||
+    typeof queueLength !== 'number' ||
+    !Number.isInteger(queueLength) ||
+    queueLength < 0 ||
+    typeof submittedAt !== 'string'
+  ) {
+    return null;
+  }
+  return { storyId, frequency, nickname, queueLength, submittedAt };
 }
 
 export function toOnAirStory(

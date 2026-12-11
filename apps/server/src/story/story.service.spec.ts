@@ -14,7 +14,7 @@ describe('StoryService.submit', () => {
     findOne: jest.fn(() => ({ lean: () => ({ exec }) })),
     create: jest.fn(),
   };
-  const queue = { enqueue: jest.fn(), remove: jest.fn() };
+  const queue = { enqueue: jest.fn(), remove: jest.fn(), pushRecent: jest.fn() };
   let service: StoryService;
 
   const payload = { clientRequestId: 'req-1', content: ' hi ', nickname: 'dj' };
@@ -34,6 +34,8 @@ describe('StoryService.submit', () => {
     queue.enqueue.mockReset();
     queue.remove.mockReset();
     stories.create.mockReset();
+    queue.pushRecent.mockReset();
+    queue.pushRecent.mockResolvedValue(undefined);
     const moduleRef = await Test.createTestingModule({
       providers: [
         StoryService,
@@ -52,6 +54,7 @@ describe('StoryService.submit', () => {
     });
     expect(stories.findOne).not.toHaveBeenCalled();
     expect(queue.enqueue).not.toHaveBeenCalled();
+    expect(queue.pushRecent).not.toHaveBeenCalled();
   });
 
   it('persists and enqueues a new story, returning the broadcast payload', async () => {
@@ -85,6 +88,65 @@ describe('StoryService.submit', () => {
     });
   });
 
+  it('records the new story in the recent list after the insert, before returning', async () => {
+    exec.mockResolvedValue(null);
+    queue.enqueue.mockResolvedValue(3);
+    stories.create.mockResolvedValue({});
+
+    const out = await service.submit(97.3, payload);
+
+    // Exactly the story:submitted payload the gateway broadcasts.
+    expect(queue.pushRecent).toHaveBeenCalledTimes(1);
+    expect(queue.pushRecent).toHaveBeenCalledWith(97.3, JSON.stringify(out.submitted));
+    expect(queue.pushRecent.mock.invocationCallOrder[0]).toBeGreaterThan(
+      stories.create.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('waits for the recent write before resolving', async () => {
+    exec.mockResolvedValue(null);
+    queue.enqueue.mockResolvedValue(1);
+    stories.create.mockResolvedValue({});
+    let releaseWrite!: () => void;
+    queue.pushRecent.mockReturnValue(
+      new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      }),
+    );
+
+    let settled = false;
+    const pending = service.submit(97.3, payload).then((out) => {
+      settled = true;
+      return out;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(queue.pushRecent).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+
+    releaseWrite();
+    await expect(pending).resolves.toMatchObject({ ack: { ok: true } });
+  });
+
+  it('still succeeds with one warning when the recent write fails', async () => {
+    exec.mockResolvedValue(null);
+    queue.enqueue.mockResolvedValue(3);
+    stories.create.mockResolvedValue({});
+    queue.pushRecent.mockRejectedValue(new Error('redis down'));
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const out = await service.submit(97.3, payload);
+
+    const storyId = (queue.enqueue.mock.calls[0] as [number, string])[1];
+    expect(out.ack).toEqual({
+      ok: true,
+      data: { storyId, frequency: 97.3, queuePosition: 3, duplicate: false },
+    });
+    expect(out.submitted).toMatchObject({ storyId, queueLength: 3 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(queue.remove).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('returns the stored result with duplicate: true and no broadcast on resubmit', async () => {
     exec.mockResolvedValue(storedDoc);
 
@@ -105,6 +167,7 @@ describe('StoryService.submit', () => {
     });
     expect(queue.enqueue).not.toHaveBeenCalled();
     expect(stories.create).not.toHaveBeenCalled();
+    expect(queue.pushRecent).not.toHaveBeenCalled();
   });
 
   it('rolls back the enqueue and returns the winner when a concurrent insert wins', async () => {
@@ -118,6 +181,7 @@ describe('StoryService.submit', () => {
     expect(queue.remove).toHaveBeenCalledWith(97.3, storyId);
     expect(out.ack).toMatchObject({ ok: true, data: { duplicate: true, queuePosition: 2 } });
     expect(out.submitted).toBeNull();
+    expect(queue.pushRecent).not.toHaveBeenCalled();
   });
 
   it('rolls back the enqueue and rethrows on other insert errors', async () => {
@@ -127,6 +191,7 @@ describe('StoryService.submit', () => {
 
     await expect(service.submit(97.3, payload)).rejects.toThrow('mongo down');
     expect(queue.remove).toHaveBeenCalledTimes(1);
+    expect(queue.pushRecent).not.toHaveBeenCalled();
   });
 });
 
@@ -392,5 +457,70 @@ describe('StoryService on-air delivery', () => {
       queue.queueLength.mockRejectedValueOnce(new Error('redis down'));
       await expect(service.listQueueLengths()).rejects.toThrow('redis down');
     });
+  });
+});
+
+describe('StoryService.getSnapshot', () => {
+  const queue = { readSnapshot: jest.fn() };
+  let service: StoryService;
+
+  const entry = (storyId: string, queueLength: number) => ({
+    storyId,
+    frequency: 97.3,
+    nickname: null,
+    queueLength,
+    submittedAt: `2026-12-10T00:00:0${queueLength}.000Z`,
+  });
+
+  beforeEach(async () => {
+    queue.readSnapshot.mockReset();
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        StoryService,
+        { provide: getModelToken(Story.name), useValue: {} },
+        { provide: StoryQueueService, useValue: queue },
+      ],
+    }).compile();
+    service = moduleRef.get(StoryService);
+  });
+
+  it('returns the queue length and the parsed recent entries, newest first', async () => {
+    queue.readSnapshot.mockResolvedValue({
+      queueLength: 2,
+      recent: [JSON.stringify(entry('s3', 3)), JSON.stringify(entry('s2', 2))],
+    });
+
+    await expect(service.getSnapshot(97.3)).resolves.toEqual({
+      frequency: 97.3,
+      queueLength: 2,
+      recent: [entry('s3', 3), entry('s2', 2)],
+    });
+    expect(queue.readSnapshot).toHaveBeenCalledWith(97.3);
+    expect(queue.readSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 0 and [] when nothing was submitted', async () => {
+    queue.readSnapshot.mockResolvedValue({ queueLength: 0, recent: [] });
+    await expect(service.getSnapshot(100)).resolves.toEqual({
+      frequency: 100,
+      queueLength: 0,
+      recent: [],
+    });
+  });
+
+  it('skips entries that do not parse, keeping the order of the rest', async () => {
+    queue.readSnapshot.mockResolvedValue({
+      queueLength: 1,
+      recent: [JSON.stringify(entry('s3', 3)), '{broken', JSON.stringify(entry('s1', 1))],
+    });
+
+    const snapshot = await service.getSnapshot(97.3);
+
+    expect(snapshot.recent.map((e) => e.storyId)).toEqual(['s3', 's1']);
+  });
+
+  it('throws Redis errors to the caller', async () => {
+    queue.readSnapshot.mockRejectedValue(new Error('redis down'));
+    await expect(service.getSnapshot(97.3)).rejects.toThrow('redis down');
   });
 });
