@@ -11,6 +11,7 @@ import {
   type AnomalyRecord,
   type BroadcastOnAirPayload,
 } from '@frequency/contracts';
+import { MaxRetriesPerRequestError, ReplyError } from 'ioredis';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { BroadcastService } from '../broadcast';
@@ -82,6 +83,7 @@ describe('AdminController routes', () => {
   let app: INestApplication | null = null;
   let baseUrl: string;
   let warn: jest.SpyInstance;
+  let error: jest.SpyInstance;
 
   const start = async (options: AdminOptions) => {
     const moduleRef = await Test.createTestingModule({
@@ -111,6 +113,7 @@ describe('AdminController routes', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     radio.listListeners.mockResolvedValue([
       { frequency: 88.1, count: 1 },
       { frequency: 97.3, count: 3 },
@@ -244,17 +247,57 @@ describe('AdminController routes', () => {
       expect(radio.listListeners).not.toHaveBeenCalled();
     });
 
-    it('503 when a Redis-backed read fails, with one warning line', async () => {
-      event.inspect.mockRejectedValue(new Error('connect ECONNREFUSED 127.0.0.1:6379'));
-      const response = await get(ADMIN_SNAPSHOT_PATH, TOKEN);
-      expect(response.status).toBe(503);
-      const text = await response.text();
-      expect(JSON.parse(text)).toEqual({ statusCode: 503, message: 'Service Unavailable' });
-      expect(text).not.toContain('ECONNREFUSED');
-      expect(text).not.toContain(TOKEN);
-      expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('ECONNREFUSED'));
-    });
+    // The errors ioredis rejects commands with while Redis is unreachable
+    // (see infra/redis redis-errors.ts and redis.options.spec.ts).
+    it.each([
+      ['MaxRetriesPerRequestError', () => new MaxRetriesPerRequestError(1)],
+      ['Command timed out', () => new Error('Command timed out')],
+      ['Connection is closed.', () => new Error('Connection is closed.')],
+    ])(
+      '503 when a Redis-backed read fails with %s, with one warning line',
+      async (label, makeError) => {
+        event.inspect.mockRejectedValue(makeError());
+        const response = await get(ADMIN_SNAPSHOT_PATH, TOKEN);
+        expect(response.status).toBe(503);
+        const text = await response.text();
+        expect(JSON.parse(text)).toEqual({ statusCode: 503, message: 'Service Unavailable' });
+        expect(text).not.toContain(label);
+        expect(text).not.toContain(TOKEN);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(label));
+        expect(error).not.toHaveBeenCalled();
+      },
+    );
+
+    // ioredis types ReplyError as any; this is the real class from redis-errors.
+    const RedisReplyError = ReplyError as new (message: string) => Error;
+
+    it.each([
+      [
+        'a bug (TypeError)',
+        new TypeError("Cannot read properties of undefined (reading 'secret-detail')"),
+        expect.stringContaining('TypeError'),
+      ],
+      [
+        'a Redis error reply (ReplyError)',
+        new RedisReplyError('WRONGTYPE secret-detail'),
+        expect.stringContaining('ReplyError'),
+      ],
+      ['a non-Error value', 'secret-detail', undefined],
+    ])(
+      '500 for %s, logged as an error, with no internal message',
+      async (_label, thrown, stack) => {
+        radio.listListeners.mockRejectedValue(thrown);
+        const response = await get(ADMIN_SNAPSHOT_PATH, TOKEN);
+        expect(response.status).toBe(500);
+        const text = await response.text();
+        expect(JSON.parse(text)).toEqual({ statusCode: 500, message: 'Internal Server Error' });
+        expect(text).not.toContain('secret-detail');
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('secret-detail'), stack);
+        expect(warn).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('without ADMIN_TOKEN', () => {

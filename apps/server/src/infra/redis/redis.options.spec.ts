@@ -1,6 +1,7 @@
 import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { Test } from '@nestjs/testing';
 import { MaxRetriesPerRequestError, Redis } from 'ioredis';
+import { isRedisUnavailableError } from './redis-errors';
 import { REDIS_CLIENT } from './redis.constants';
 import {
   REDIS_COMMAND_TIMEOUT_MS_DEFAULT,
@@ -21,6 +22,7 @@ interface FakeRedis {
 
 // Enough of the protocol for ioredis to become ready: HELLO refused (falls back
 // to RESP2), CLIENT -> OK, INFO -> loading:0 (ready check), PING -> PONG.
+// GET answers with a WRONGTYPE error reply.
 // Records the name of every command it receives.
 async function startFakeRedis(): Promise<FakeRedis> {
   const commands: string[] = [];
@@ -40,7 +42,9 @@ async function startFakeRedis(): Promise<FakeRedis> {
         if (name === 'hello') socket.write("-ERR unknown command 'hello'\r\n");
         else if (name === 'info') socket.write(bulk('# Persistence\r\nloading:0\r\n'));
         else if (name === 'ping') socket.write('+PONG\r\n');
-        else socket.write('+OK\r\n');
+        else if (name === 'get') {
+          socket.write('-WRONGTYPE Operation against a key holding the wrong kind of value\r\n');
+        } else socket.write('+OK\r\n');
       }
     });
   });
@@ -217,6 +221,7 @@ describe('ioredis behaviour with these options', () => {
     try {
       const first = await timed(redis.get('k'));
       expect(first.error).toBeInstanceOf(MaxRetriesPerRequestError);
+      expect(isRedisUnavailableError(first.error)).toBe(true);
       expect(first.ms).toBeLessThan(REDIS_COMMAND_TIMEOUT_MS_DEFAULT);
       // Still reconnecting (retryStrategy unchanged), and the next command fails too.
       expect(redis.status).not.toBe('end');
@@ -235,11 +240,34 @@ describe('ioredis behaviour with these options', () => {
       const { error, ms } = await timed(redis.get('k'));
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toBe('Command timed out');
+      expect(isRedisUnavailableError(error)).toBe(true);
       expect(ms).toBeGreaterThanOrEqual(290);
       expect(ms).toBeLessThan(1500);
     } finally {
       redis.disconnect();
       await silent.close();
+    }
+  });
+
+  it('closed client: commands fail with "Connection is closed."', async () => {
+    const redis = client(await closedPort());
+    redis.disconnect();
+    const { error } = await timed(redis.get('k'));
+    expect((error as Error).message).toBe('Connection is closed.');
+    expect(isRedisUnavailableError(error)).toBe(true);
+  });
+
+  it('error reply: a ReplyError is not an outage', async () => {
+    const fake = await startFakeRedis();
+    const redis = client(fake.port);
+    try {
+      const { error } = await timed(redis.get('k'));
+      expect((error as Error).name).toBe('ReplyError');
+      expect((error as Error).message).toMatch(/^WRONGTYPE/);
+      expect(isRedisUnavailableError(error)).toBe(false);
+    } finally {
+      redis.disconnect();
+      await fake.close();
     }
   });
 });
