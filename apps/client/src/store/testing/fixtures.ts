@@ -1,8 +1,12 @@
 import {
+  AnomalyEvent,
+  AnomalyKind,
+  type AnomalyPayload,
   type BroadcastEndedPayload,
   BroadcastEvent,
   type BroadcastOnAirPayload,
   RadioEvent,
+  type RumorPayload,
   StoryEvent,
   type StorySubmittedPayload,
 } from '@frequency/contracts';
@@ -52,4 +56,36 @@ export function submitted(overrides: Partial<StorySubmittedPayload> = {}): Serve
       ...overrides,
     },
   };
+}
+
+export function anomalyPayload(overrides: Partial<AnomalyPayload> = {}): AnomalyPayload {
+  return {
+    anomalyId: 'anomaly-1',
+    frequency: 97.3,
+    kind: AnomalyKind.Whisper,
+    message: '거기 누구 있나요',
+    storyId: null,
+    startedAt: '2026-12-11T00:00:01.000Z',
+    durationMs: 9000,
+    ...overrides,
+  };
+}
+
+export function anomaly(overrides: Partial<AnomalyPayload> = {}): ServerEvent {
+  return { type: AnomalyEvent.Anomaly, payload: anomalyPayload(overrides) };
+}
+
+export function rumorPayload(overrides: Partial<RumorPayload> = {}): RumorPayload {
+  return {
+    rumorId: 'rumor-1',
+    frequencyHint: '10▒.4',
+    message: '…무언가 수신되었습니다',
+    startedAt: '2026-12-11T00:00:01.000Z',
+    durationMs: 5000,
+    ...overrides,
+  };
+}
+
+export function rumor(overrides: Partial<RumorPayload> = {}): ServerEvent {
+  return { type: AnomalyEvent.Rumor, payload: rumorPayload(overrides) };
 }

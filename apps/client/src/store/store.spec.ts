@@ -10,7 +10,7 @@ import { canRetrySubmit, needsRetune, submitBlock } from './selectors';
 import { ClientErrorCode } from './state';
 import { createStore, type Store, TUNE_DEBOUNCE_MS } from './store';
 import { FakeConnection } from './testing/fake-connection';
-import { ended, listeners, onAir, submitted } from './testing/fixtures';
+import { anomaly, ended, listeners, onAir, rumor, submitted } from './testing/fixtures';
 
 // Let promise callbacks (ack handlers) run.
 async function flush(): Promise<void> {
@@ -464,6 +464,88 @@ describe('submit', () => {
     connection.setConnected(false);
     store.submit();
     expect(connection.submitCalls).toHaveLength(0);
+  });
+});
+
+describe('event:anomaly', () => {
+  it('accepts an anomaly sent before the tune ack', () => {
+    connection.setConnected(true);
+    store.tuneNow();
+    connection.emit(anomaly({ anomalyId: 'a-1' }));
+    expect(store.getState().anomaly?.anomalyId).toBe('a-1');
+  });
+
+  it('drops anomalies for other frequencies', async () => {
+    await tunedIn();
+    connection.emit(anomaly({ frequency: 104.4 }));
+    expect(store.getState().anomaly).toBeNull();
+    connection.emit(anomaly({ frequency: 97.30000000001 }));
+    expect(store.getState().anomaly).not.toBeNull();
+  });
+
+  it('ignores a duplicate anomalyId and replaces it with a different one', async () => {
+    await tunedIn();
+    connection.emit(anomaly({ anomalyId: 'a-1' }));
+    const notify = vi.fn();
+    store.subscribe(notify);
+    connection.emit(anomaly({ anomalyId: 'a-1', message: 'again' }));
+    expect(notify).not.toHaveBeenCalled();
+    connection.emit(anomaly({ anomalyId: 'a-2' }));
+    expect(store.getState().anomaly?.anomalyId).toBe('a-2');
+  });
+
+  it('clears the anomaly when a tune starts but keeps the rumor', async () => {
+    await tunedIn();
+    connection.emit(anomaly());
+    connection.emit(rumor());
+    store.setDial(100);
+    store.tuneNow();
+    expect(store.getState().anomaly).toBeNull();
+    expect(store.getState().rumor?.rumorId).toBe('rumor-1');
+  });
+
+  it('clears the anomaly and the rumor on disconnect', async () => {
+    await tunedIn();
+    connection.emit(anomaly());
+    connection.emit(rumor());
+    connection.setConnected(false);
+    expect(store.getState().anomaly).toBeNull();
+    expect(store.getState().rumor).toBeNull();
+  });
+
+  it('clears the anomaly when the confirmed frequency is lost (INTERNAL, timeout)', async () => {
+    await tunedIn();
+    store.tuneNow();
+    connection.emit(anomaly({ anomalyId: 'a-1' }));
+    connection.lastTune().resolve(failTune(CommonErrorCode.Internal));
+    await flush();
+    expect(store.getState().anomaly).toBeNull();
+
+    store.retune();
+    connection.emit(anomaly({ anomalyId: 'a-2' }));
+    connection.lastTune().reject(new Error('timeout'));
+    await flush();
+    expect(store.getState().tunedFrequency).toBeNull();
+    expect(store.getState().anomaly).toBeNull();
+  });
+});
+
+describe('event:rumor', () => {
+  it('accepts a rumor whatever the frequency, even before tuning', () => {
+    connection.setConnected(true);
+    connection.emit(rumor());
+    expect(store.getState().rumor?.rumorId).toBe('rumor-1');
+  });
+
+  it('ignores a duplicate rumorId and keeps only the newest one', async () => {
+    await tunedIn();
+    connection.emit(rumor({ rumorId: 'r-1' }));
+    const notify = vi.fn();
+    store.subscribe(notify);
+    connection.emit(rumor({ rumorId: 'r-1' }));
+    expect(notify).not.toHaveBeenCalled();
+    connection.emit(rumor({ rumorId: 'r-2', message: 'newer' }));
+    expect(store.getState().rumor).toMatchObject({ rumorId: 'r-2', message: 'newer' });
   });
 });
 
