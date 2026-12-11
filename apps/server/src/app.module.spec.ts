@@ -1,5 +1,6 @@
 import { Test, type TestingModule } from '@nestjs/testing';
 import type { Redis } from 'ioredis';
+import { AdminModule } from './admin';
 import { AppModule } from './app.module';
 import { EventService } from './event';
 import { AppGateway } from './gateway/app.gateway';
@@ -23,6 +24,10 @@ describe('AppModule', () => {
     expect(moduleRef.get(StoryService)).toBeInstanceOf(StoryService);
     expect(moduleRef.get(EventService)).toBeInstanceOf(EventService);
     expect(moduleRef.get(AppGateway)).toBeInstanceOf(AppGateway);
+  });
+
+  it('includes the admin module', () => {
+    expect(moduleRef.get(AdminModule)).toBeInstanceOf(AdminModule);
   });
 
   it('does not open a Redis connection (lazyConnect)', () => {

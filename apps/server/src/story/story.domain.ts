@@ -136,6 +136,17 @@ export function frequencyFromOnAirKey(key: string): number | null {
   return storyOnAirKey(frequency) === key ? frequency : null;
 }
 
+// SCAN MATCH pattern for every queue list (admin snapshot).
+export const STORY_QUEUE_KEY_PATTERN = 'story:queue:*';
+
+// Frequency of a queue key found by SCAN, or null when the key is not one
+// that storyQueueKey would build. Same round-trip check as
+// frequencyFromOnAirKey.
+export function frequencyFromQueueKey(key: string): number | null {
+  void key;
+  throw new Error('not implemented');
+}
+
 // A queued id without a Mongo document whose ObjectId is younger than this is
 // treated as a submit still inserting (submit enqueues before it inserts).
 // ObjectId time has 1 s resolution, so the effective window is 9-10 s.

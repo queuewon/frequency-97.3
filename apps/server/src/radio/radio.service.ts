@@ -85,6 +85,19 @@ export class RadioService {
     const count = await this.redis.scard(listenersKey(normalized));
     return toListenersPayload(normalized, count);
   }
+
+  // Read-only, for the admin snapshot (stage 8). Every frequency with at least
+  // one listener as { frequency, count }, sorted by frequency ascending
+  // ([] when nobody is tuned). Walks SCAN MATCH radio:listeners:* to the end
+  // (cursor 0, never KEYS) and SCARDs each set; keys that
+  // frequencyFromListenersKey rejects are skipped, and sets that empty out
+  // between SCAN and SCARD (count 0) are left out. Not a single atomic read:
+  // counts of different frequencies may come from slightly different moments.
+  // Single-instance premise is the same as the startup purge (one process owns
+  // every listener set). Throws on Redis errors.
+  listListeners(): Promise<RadioListenersPayload[]> {
+    throw new Error('not implemented');
+  }
 }
 
 // EVAL returns unknown; the scripts return a bulk string or nil.

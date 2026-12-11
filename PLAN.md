@@ -306,6 +306,69 @@ witching-hour(KST 03시)는 실제 시각을 바꿀 수 없어 단위 테스트(
 - witching-hour 통합 확인 수단이 없다(시각 주입은 `EventServiceOptions.now`뿐이고 환경변수로 노출되지 않음). 필요하면 테스트 전용 시계 오프셋을 검토하되, 운영 env에 노출하지 않는 방식이어야 한다.
 - itest 하네스: 8번 기본 관찰 창(`OBS_MS` 40000)으로는 '실패 로그 2회 이상'을 볼 수 없다(두 번째 실패가 약 65초). 기본값을 75000으로 올린다.
 
+## 8단계 관리자
+
+운영자가 서버 안의 상태(청취자, 대기열, 송출, 이상 현상 판정 상태, 이력)를 한 화면에서 본다. admin(서버)과 admin-ui(관리자 페이지) 두 worktree로 나눠 병렬로 만든다. 계약은 `packages/contracts/src/admin.ts`(`AdminSnapshot`, REST).
+
+> **규칙: 각 세션은 아래 자기 하위 섹션만 수정한다.** 체크 표시와 하위 항목 추가도 자기 하위 섹션 안에서만 한다.
+> 범위 밖 파일의 변경이 필요하면 직접 고치지 말고 자기 하위 섹션의 '요청:'에 적는다.
+> **8단계 동안 `apps/server/src/gateway/app.gateway.ts`와 `apps/client/src/store`는 아무도 수정하지 않는다.**
+> tune 때 최근 접수 목록·`queueLength`를 받는 계약(6단계 요청)은 9단계(재접속·상태 동기화)에서 다룬다.
+
+확정 설계:
+
+- 전달: REST 스냅샷 + 2초 폴링. 관리자 페이지가 `GET /api/admin/snapshot`을 부르고 서버는 매번 전체 상태를 모아 `AdminSnapshot`으로 돌려준다.
+  - push가 아닌 이유: 응답 하나가 늘 전체 상태라 놓친 변화를 맞출 필요가 없고(요청 하나를 놓쳐도 다음 요청이 고친다), gateway와 각 모듈의 흐름에 훅을 심지 않아도 된다.
+  - 대가: 최대 2초 지연, 요청마다 Redis SCAN. 관리자 한두 명 규모에서는 괜찮다. 기기·청취자가 수백 단위가 되면 push + 증분을 다시 검토한다.
+- 모듈 경계: admin은 Redis 키나 Mongo 컬렉션을 직접 읽지 않고, 각 모듈의 읽기 전용 공개 메서드만 부른다(각 모듈 `index.ts`로만 import). 키 모양을 아는 곳을 하나로 두기 위해서다.
+
+  | 모듈      | 공개 메서드                              | 읽는 곳                                                                                                               |
+  | --------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+  | radio     | `RadioService.listListeners()`           | SCAN `radio:listeners:*` + SCARD                                                                                      |
+  | story     | `StoryService.listQueueLengths()`        | SCAN `story:queue:*` + LLEN                                                                                           |
+  | broadcast | `BroadcastService.listCurrent()`         | 메모리                                                                                                                |
+  | event     | `EventService.inspect()`                 | SCAN `event:active:*`(GET), `event:cooldown:*`(PTTL), `event:rumor:cooldown` PTTL, 메모리(tracked, tickMs, timeScale) |
+  | event     | `EventService.listRecent(limit)` (7단계) | Mongo `anomalies`                                                                                                     |
+
+  키를 주파수로 되돌리는 파싱 함수는 키 함수 왕복으로 검증한다(story `frequencyFromOnAirKey`와 같은 방식). `radio.domain.frequencyFromListenersKey`, `story.domain.frequencyFromQueueKey`, `event.domain.frequencyFromActiveKey`·`parseCooldownKey`(ruleId에 점이 있음: `cursed-104.4`).
+
+- 보호: `x-admin-token` 헤더를 환경변수 `ADMIN_TOKEN`과 `timingSafeEqual`로 비교한다(길이가 다르면 바로 거부). `ADMIN_TOKEN`이 없거나 빈 문자열이면 관리자 API 전체가 404(기본이 안전한 쪽), 헤더가 없거나 틀리면 401. 관리자 응답에는 ruleId·쿨다운·혼자 머문 시간이 있어 청취자에게 새면 미스터리가 깨진다. 이 서버는 .env를 자동으로 읽지 않으므로 개발 때는 `ADMIN_TOKEN=dev-admin pnpm dev`.
+- 부분 실패: 이력(Mongo)은 1500ms 타임아웃으로 끊고, 실패하면 `history { ok: false, error }`만 실패로 두고 나머지는 200으로 정상. Redis 실패는 503. 모니터링 화면이 장애 때 같이 죽으면 의미가 없다.
+- 남은 시간(`remainingMs`)은 서버가 자기 시계로 계산한다. 페이지는 "응답을 받은 시각 + remainingMs"에서 줄여 표시한다(브라우저와 서버 시계 차이와 무관, 네트워크 지연만큼만 오차).
+- 관리자 페이지는 `apps/client` 안의 두 번째 페이지(`admin.html`, 코드는 `src/admin/`). 라디오 store와 소켓은 쓰지 않는다. REST 경로가 `/api/admin`이라 Vite 프록시는 `/api`만 추가했다(`/admin`으로 하면 `/admin.html` 페이지까지 서버로 프록시됨).
+
+main이 깐 공통 토대 (2026-12-11):
+
+- 계약 `packages/contracts/src/admin.ts`: 상수(`ADMIN_API_PREFIX`, `ADMIN_SNAPSHOT_PATH`, `ADMIN_TOKEN_HEADER`, `ADMIN_HISTORY_LIMIT_DEFAULT` 20, `ADMIN_HISTORY_LIMIT_MAX` 100), `AdminSnapshot`과 하위 타입, 상태 코드 의미(404/401/503) 주석.
+- 서버: 위 표의 공개 메서드 4개와 키 파싱 함수 시그니처(몸통 `not implemented`), `apps/server/src/admin/` 뼈대(`admin.module`, `admin.service`(`snapshot`), `admin.domain`(`buildSnapshot`, `clampHistoryLimit`, `isTokenValid`), `admin.guard`(`AdminTokenGuard`), `admin.controller`(`GET api/admin/snapshot`), `admin.options`(`AdminOptions`: token·now·historyTimeoutMs 주입, `ADMIN_HISTORY_TIMEOUT_MS` 1500)). `AppModule`이 `AdminModule`을 import한다. GatewayModule은 그대로.
+- `.env.example`에 `ADMIN_TOKEN=`.
+- 클라이언트: `vite.config.ts`에 `/api` 프록시와 진입점 두 개(`index.html`, `admin.html`), `admin.html`, `src/admin/main.ts` 뼈대.
+
+### admin (서버)
+
+담당: `apps/server/src/admin/` 전체, 그리고 이번 단계에 한해 radio/story/broadcast/event에 위 읽기 전용 공개 메서드와 그 키 파싱 함수·테스트를 구현하는 것만. 기존 동작은 바꾸지 않고 기존 테스트는 그대로 통과해야 한다. `app.gateway.ts`, contracts, `apps/client`, 의존성은 수정하지 않는다.
+
+- [ ] 공개 메서드 4개 구현과 테스트: Redis mock, SCAN 커서가 여러 번 도는 경우, 왕복 검증으로 이상한 키 무시, PTTL -2/-1 처리, 정렬
+- [ ] `admin.domain` 순수 함수와 테스트: 주파수 합치기(청취자만/대기열만/송출만/이상 현상만 있는 주파수), totals, remainingMs가 0 아래로 안 감, historyLimit 자르기, 토큰 disabled/invalid/ok, 길이 다른 토큰
+- [ ] `AdminService`: Redis 쪽은 Promise.all, `listRecent`는 1500ms 타임아웃 → TIMEOUT, Mongo 에러 → MONGO_UNAVAILABLE, Redis 쪽 실패는 throw
+- [ ] 가드와 컨트롤러: 404/401/200/503, 응답에 토큰이나 다른 env가 새지 않음
+- [ ] Nest 테스트 앱으로 라우트까지 확인(supertest 대신 `app.getHttpServer()`/`listen(0)` + Node fetch)
+
+요청:
+
+### admin-ui (관리자 페이지)
+
+담당: `apps/client/src/admin/` 안(`admin.html` 본문 조정은 허용). `src/store`, `src/ui`, `src/audio`, `vite.config.ts`, 서버, contracts는 수정하지 않는다. `src/ui/messages.ts` 같은 기존 파일의 상수는 import해서 읽기만 한다.
+
+- [ ] `api.ts`: fetch 래퍼(토큰 헤더, 결과를 ok / disabled(404) / unauthorized(401) / unavailable(503) / network로 나눔, fetch 주입 가능)
+- [ ] `poller.ts`: setTimeout 사슬로 2초마다(응답이 오면 다음 예약이라 느린 요청이 겹치지 않음), stop 가능, 실패해도 계속, 타이머·fetch 주입
+- [ ] `view-model.ts`(순수): 스냅샷 + 받은 시각 + now → 화면 행. 남은 시간은 `receivedAt + remainingMs - now`(0 아래로 안 감), 시각은 KST, 종류 한국어 이름, 혼자 머문 시간이 `ghostAloneThresholdMs`를 넘었는지, "마지막 갱신 n초 전", 연속 실패 시 stale
+- [ ] `render.ts`(DOM), `main.ts`(배선: 토큰 입력 폼 → sessionStorage, 401이면 폼 다시, 404면 "서버에 ADMIN_TOKEN이 없음: ADMIN_TOKEN=dev-admin pnpm dev" 안내, 1초마다 남은 시간만 다시 그림), `admin.css`(기존 style.css 수준, 디자인은 맨 마지막 단계)
+- [ ] 화면: 상단 요약(청취자 합, 활성 주파수, 대기 사연, 송출 중, 갱신 상태) / 주파수 표(주파수, 청취자, 대기열, 송출 중 사연 앞부분과 남은 시간, 진행 중 이상 현상) / 이상 현상 상태(진행 중 + 남은 시간, 쿨다운 표 카운트다운, 전체 알림 쿨다운, 혼자 머문 시간과 기준, tick 주기와 timeScale) / 이력 표(KST 시각, 주파수, 종류, ruleId, 청취자 수, rumor 여부, 문장, Mongo 실패면 "이력을 불러오지 못함(사유)")
+- [ ] 테스트(Vitest): 순수 함수·poller·api(가짜 fetch, 가짜 타이머), 계약 타입으로 만든 fixture
+
+요청:
+
 ## 후속 작업
 
 gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병렬로 나눈다. MVP 범위 안에서 처리한다.

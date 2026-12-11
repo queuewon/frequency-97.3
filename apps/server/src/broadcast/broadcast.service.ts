@@ -88,6 +88,14 @@ export class BroadcastService implements OnApplicationBootstrap, OnModuleDestroy
     return state?.status === 'onAir' ? state.payload : null;
   }
 
+  // Read-only, for the admin snapshot (stage 8). Every story currently on air
+  // (the same payloads getCurrent returns, unchanged startedAt), sorted by
+  // frequency ascending; [] when nothing is on air. In-memory and synchronous,
+  // never throws. Single-instance: only this process's broadcasts.
+  listCurrent(): BroadcastOnAirPayload[] {
+    throw new Error('not implemented');
+  }
+
   // Register a listener for onAir/onEnded on every frequency. Returns a
   // function that unsubscribes it (calling it twice is a no-op).
   subscribe(listener: BroadcastListener): () => void {

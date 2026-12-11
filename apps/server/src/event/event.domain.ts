@@ -147,6 +147,26 @@ export function cooldownKey(frequency: number, ruleId: string): string {
   return `event:cooldown:${formatFrequency(frequency)}:${ruleId}`;
 }
 
+// SCAN MATCH patterns for the admin inspection.
+export const ACTIVE_KEY_PATTERN = 'event:active:*';
+export const COOLDOWN_KEY_PATTERN = 'event:cooldown:*';
+
+// Frequency of an event:active key found by SCAN, or null when activeKey
+// would not build that key (round trip, like story's frequencyFromOnAirKey).
+export function frequencyFromActiveKey(key: string): number | null {
+  void key;
+  throw new Error('not implemented');
+}
+
+// { frequency, ruleId } of an event:cooldown key found by SCAN, or null when
+// cooldownKey would not build that key. The frequency part has no ':' but a
+// ruleId may contain dots (cursed-104.4), so split at the first ':' after the
+// prefix and confirm with cooldownKey(frequency, ruleId) === key.
+export function parseCooldownKey(key: string): { frequency: number; ruleId: string } | null {
+  void key;
+  throw new Error('not implemented');
+}
+
 // Global rumor cooldown (SET NX PX = RUMOR_COOLDOWN_MS × scale).
 // event:* keys are not cleared by radio's startup cleanup.
 export const RUMOR_COOLDOWN_KEY = 'event:rumor:cooldown';

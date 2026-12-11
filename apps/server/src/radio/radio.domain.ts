@@ -63,6 +63,18 @@ export function listenersKey(frequency: number): string {
   return `${LISTENERS_KEY_PREFIX}${formatFrequency(frequency)}`;
 }
 
+// SCAN MATCH pattern for every listener set (admin snapshot, radio.service listListeners).
+export const LISTENERS_KEY_PATTERN = `${LISTENERS_KEY_PREFIX}*`;
+
+// Frequency of a listener-set key found by SCAN, or null when the key is not
+// one that listenersKey would build (e.g. 'radio:listeners:97.30' or a foreign
+// key). Round trip: listenersKey(result) === key, same as story's
+// frequencyFromOnAirKey, so a key rebuilt from the result is the same key.
+export function frequencyFromListenersKey(key: string): number | null {
+  void key;
+  throw new Error('not implemented');
+}
+
 export function parseStoredFrequency(value: string | null | undefined): number | null {
   if (value === null || value === undefined || value === '') return null;
   const parsed = Number(value);

@@ -49,8 +49,9 @@ ESLint는 typescript-eslint의 `recommendedTypeChecked`를 `projectService`로 �
 ## 구조
 
 - `packages/contracts` (`@frequency/contracts`): server와 client가 공유하는 타입·상수. `type: module`인 ESM 패키지이며, `exports`가 소스가 아니라 **`dist`를 가리킨다**. 그래서 server나 client가 이 패키지를 보려면 먼저 빌드해야 한다 (`pnpm build`, 또는 contracts를 `dev`로 watch).
-- `apps/server` (`@frequency/server`): NestJS 12, CommonJS 출력 (`module: nodenext`). ESM인 contracts는 Node의 `require(esm)`으로 로드된다. 진입점은 `src/main.ts`이고 `PORT` 기본값은 3000이다. Redis는 `src/infra/redis`(`REDIS_CLIENT`), MongoDB는 story 모듈의 `MongooseModule.forRootAsync`(`MONGO_URI`)로 연결한다.
+- `apps/server` (`@frequency/server`): NestJS 12, CommonJS 출력 (`module: nodenext`). ESM인 contracts는 Node의 `require(esm)`으로 로드된다. 진입점은 `src/main.ts`이고 `PORT` 기본값은 3000이다. Redis는 `src/infra/redis`(`REDIS_CLIENT`), MongoDB는 `src/infra/mongo`(`MongoModule`, `MongooseModule.forRootAsync`, `MONGO_URI`)로 연결하고, Mongo를 쓰는 모듈(story, event)이 각자 import한다.
 - `apps/client` (`@frequency/client`): Vite + TS 바닐라 구성, 프레임워크 없음. Socket.IO는 `socket.io-client`. 구조는 `src/store`(상태·소켓, DOM·window 사용 금지) / `src/ui`(DOM 렌더러, store만 구독) / `src/audio`(소리) / `src/main.ts`(배선).
+  - `admin.html` + `src/admin/` = 관리자 페이지(REST `/api/admin/snapshot` 폴링, store·소켓 안 씀). Vite 개발 서버는 `/api`도 서버로 프록시한다.
 - 공통 TS 설정은 `tsconfig.base.json`이고, 각 패키지가 이를 `extends`해서 module 방식을 따로 정한다.
 
 ## 범위 (현재 단계: MVP)

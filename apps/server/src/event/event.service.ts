@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import {
+  type AdminEventInspection,
   type AnomalyPayload,
   type AnomalyRecord,
   formatFrequency,
@@ -216,6 +217,25 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
       listenerCount: doc.listenerCount,
       rumorSent: doc.rumorSent,
     }));
+  }
+
+  // Read-only, for the admin snapshot (stage 8). Admin-only data (rule ids,
+  // cooldowns, alone times): never send it to listeners.
+  // - active: every event:active:* key (SCAN to cursor 0 + GET) with
+  //   remainingMs = startedAt + durationMs - now (0 or more); unreadable JSON or
+  //   keys frequencyFromActiveKey rejects are skipped. Sorted by frequency.
+  // - cooldowns: every event:cooldown:* key (SCAN + PTTL), split with
+  //   parseCooldownKey. PTTL -2 (expired meanwhile) is skipped; -1 (no expiry,
+  //   should not happen) is skipped with a warning. Sorted by remainingMs.
+  // - rumorCooldownMs: PTTL of event:rumor:cooldown, null when it is gone.
+  // - alone: tracked frequencies whose count is exactly 1, aloneForMs = now -
+  //   aloneSince. In memory: empty right after a restart until sockets re-tune.
+  // - ghostAloneThresholdMs: the ghost-listener rule's aloneForMs × timeScale;
+  //   tickMs and timeScale as this instance uses them.
+  // "now" is this.now() (the injectable clock). Single-instance premise as for
+  // tracked. Throws on Redis errors.
+  inspect(): Promise<AdminEventInspection> {
+    throw new Error('not implemented');
   }
 
   // Called by Nest at startup: must not throw.

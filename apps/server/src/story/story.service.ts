@@ -187,6 +187,18 @@ export class StoryService {
     return frequencies;
   }
 
+  // Read-only, for the admin snapshot (stage 8). Every frequency with at least
+  // one queued story as { frequency, queueLength }, sorted by frequency
+  // ascending ([] when every queue is empty). queueLength counts waiting ids
+  // only: the in-flight (on-air) id is in story:onair:<freq>, not the queue.
+  // The SCAN MATCH story:queue:* walk (to cursor 0) and the LLENs live in
+  // StoryQueueService; keys frequencyFromQueueKey rejects are skipped, and
+  // lists that empty out between SCAN and LLEN are left out. Not atomic across
+  // frequencies. Throws on Redis errors.
+  listQueueLengths(): Promise<{ frequency: number; queueLength: number }[]> {
+    throw new Error('not implemented');
+  }
+
   // Discard an id that can never air: warn, then take it out of the in-flight list.
   private async drop(frequency: number, storyId: string, reason: string): Promise<void> {
     this.logger.warn(`claimNext(${frequency}): dropping story ${storyId}: ${reason}`);
