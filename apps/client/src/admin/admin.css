@@ -1,0 +1,130 @@
+/* Admin screen: reuses the radio tokens and .panel/.btn/.hint from ../ui/style.css.
+   Only enough to keep the tables readable; the real design comes in a later stage. */
+.admin {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: calc(var(--px) * 4) calc(var(--px) * 3);
+  display: grid;
+  gap: calc(var(--px) * 4);
+}
+
+.admin-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.admin-title {
+  margin: 0;
+  font-size: 18px;
+  letter-spacing: 2px;
+}
+
+.admin-form {
+  max-width: 480px;
+}
+
+.admin-form-row {
+  display: flex;
+  gap: calc(var(--px) * 2);
+}
+
+.admin-input {
+  flex: 1;
+  font: inherit;
+  color: var(--ink);
+  background: var(--edge);
+  border: 2px solid var(--ink-dim);
+  padding: calc(var(--px) * 2);
+}
+
+.admin-input:focus-visible {
+  outline: var(--px) dashed var(--amber);
+  outline-offset: 2px;
+}
+
+.admin-form-message {
+  margin: 0 0 calc(var(--px) * 2);
+  color: var(--amber);
+  font-size: 13px;
+}
+
+.admin-notice {
+  margin: 0;
+  padding: calc(var(--px) * 2);
+  border: 2px solid var(--red);
+  color: var(--red);
+  font-size: 13px;
+}
+
+.admin-dashboard,
+.admin-sections {
+  display: grid;
+  gap: calc(var(--px) * 4);
+}
+
+.admin-subtitle {
+  margin: calc(var(--px) * 3) 0 var(--px);
+  font-size: 13px;
+  color: var(--ink-dim);
+}
+
+.admin-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: calc(var(--px) * 2);
+  margin: calc(var(--px) * 3) 0 0;
+}
+
+.admin-facts dt {
+  font-size: 12px;
+  color: var(--ink-dim);
+}
+
+.admin-facts dd {
+  margin: 0;
+  font-size: 16px;
+}
+
+.admin-table-wrap {
+  overflow-x: auto;
+}
+
+.admin-table-wrap .hint {
+  margin: 0;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.admin-table th,
+.admin-table td {
+  text-align: left;
+  padding: var(--px) calc(var(--px) * 2);
+  border-bottom: 1px solid var(--ink-dim);
+  vertical-align: top;
+}
+
+.admin-table th {
+  color: var(--amber);
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+/* Countdown reached 0 / threshold reached: highlighted until the next snapshot. */
+.is-ready {
+  color: var(--ink-dim);
+}
+
+.is-done {
+  color: var(--ink-dim);
+  text-decoration: line-through;
+}
+
+.is-alert,
+.is-stale {
+  color: var(--amber);
+}
