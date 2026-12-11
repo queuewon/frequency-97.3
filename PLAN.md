@@ -448,12 +448,45 @@ main이 깐 공통 토대 (2026-12-11):
 
 ### resilience
 
-- [ ] Redis 빨리 실패(maxRetriesPerRequest 1, commandTimeout 2000, connectTimeout 2000, env REDIS_COMMAND_TIMEOUT_MS)
-- [ ] Mongo serverSelectionTimeoutMS 3000(env MONGO_SERVER_SELECTION_TIMEOUT_MS)
+- [x] Redis 빨리 실패(maxRetriesPerRequest 1, commandTimeout 2000, connectTimeout 2000, env REDIS_COMMAND_TIMEOUT_MS)
+  - `infra/redis/redis.module.ts`의 `redisClientOptions`. lazyConnect·`attachRedisErrorLogging`·기본 retryStrategy(무한 재연결, 최대 5초+jitter)는 그대로다. env 값이 양의 정수가 아니면 기본값을 쓴다(`infra/env.ts`).
+  - ioredis 6.1.1 소스로 확인한 의미: `maxRetriesPerRequest: 1`은 재연결 시도 2번마다 offline·대기 큐를 `MaxRetriesPerRequestError`로 비운다(연결 거부면 수백 ms 안). `commandTimeout`은 명령을 보낸 시점부터 재고 offline 큐에서 기다린 시간도 포함하며, 만료되면 일반 `Error('Command timed out')`로 reject한다. `connectTimeout`은 TCP 연결 한 번의 제한이다.
+  - lazyConnect 흐름: 첫 명령이 `connect()`를 부르고 offline 큐(status `connecting`)에서 기다렸다가 ready 뒤 전송된다. 가짜 RESP 서버로 단위 테스트했다(`redis.options.spec.ts`). 거부된 포트는 `MaxRetriesPerRequestError`(2초 안), 응답 없는 서버는 `Command timed out`.
+  - 대가: Redis가 2초 이상 느리면 정상 요청도 실패한다. 이 규모에선 오래 붙잡는 것보다 빨리 실패하는 편이 낫다(결정 1).
+- [x] Mongo serverSelectionTimeoutMS 3000(env MONGO_SERVER_SELECTION_TIMEOUT_MS)
+  - 드라이버 옵션까지 전달되는지는 닫힌 포트를 가리키는 `MongoModule` 컴파일로 확인했다(`mongo.module.spec.ts`, 실제 Mongo에 접속하지 않음).
 - [ ] 빨리 실패해도 재시도 루프(송출 스케줄러, event tick, 고아 재시도)에 간격이 있고 로그가 폭주하지 않음
-- [ ] 관리자: Redis 실패만 503, 그 밖은 500 + error 로그
-- [ ] itest startServer가 실제 연결 확인 후 반환
-- [ ] itest 8번 OBS_MS 기본 75000
+  - 확인은 끝났다(아래 표). 간격은 모두 있다. 로그 양 문제 2건은 해당 모듈 몫이라 '요청:'에 적었다. 그 처리 뒤 체크한다.
+- [x] 관리자: Redis 실패만 503, 그 밖은 500 + error 로그
+  - 구분은 `infra/redis`의 `isRedisUnavailableError`가 한다. `MaxRetriesPerRequestError`(클래스), 그리고 클래스가 없는 일반 `Error` 중 메시지가 `Command timed out`, `Connection is closed.`인 것만 장애로 본다. `ECONNREFUSED` 같은 연결 오류는 `error` 이벤트로만 나오고 명령은 이것으로 reject되지 않는다.
+  - `ReplyError`(Redis가 오류로 답함, 예: WRONGTYPE)는 연결은 살아 있다는 뜻이라 500으로 둔다. 버그가 503에 묻히지 않게 하려는 것이다.
+  - 실제 ioredis 클라이언트로 각 오류를 만들어 분류를 테스트하므로 ioredis를 올려 메시지가 바뀌면 테스트가 깨진다. 503·500 본문은 Nest 기본 `{ statusCode, message }`이고 내부 메시지를 넣지 않는다.
+- [x] itest startServer가 실제 연결 확인 후 반환
+  - 로그를 본 뒤 소켓을 100ms 간격으로 연결해 보고 `connect`를 받으면 반환한다. 시험 소켓은 매번 닫고 tune하지 않는다. 데드라인은 로그와 연결을 합쳐 15초다. 넘거나 서버가 먼저 죽으면 SIGKILL로 죽이고 종료를 기다린 뒤, 서버 로그 마지막 20줄과 함께 throw한다.
+  - 실제 서버로는 돌리지 않았다(이번 worktree는 단위 테스트만). 같은 함수를 1초 늦게 listen하는 socket.io 서버에 돌려 보니 1082ms에 연결됐고, 서버 쪽 연결은 닫혀 있었다. 데드라인 실패도 확인했다.
+- [x] itest 8번 OBS_MS 기본 75000
+
+재시도 루프 점검 (Redis/Mongo 장애 중, 이번 변경 후):
+
+| 루프                                | 간격                                                       | 장애 중 한 주기 (전 → 후)                                             | 장애 중 로그                                                     | 판정                                                       |
+| ----------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------- |
+| broadcast `claim` 실패 재시도       | 실패 뒤 고정 5초(`BROADCAST_RETRY_DELAY_MS`)               | Redis 약 78초 → 5~7초, Mongo 35초 → 5~8초 (주파수마다)                | 시도마다 `error` + 스택. Mongo는 TopologyDescription까지 수십 줄 | 간격 있음. 로그 양 약 10배 → 요청                          |
+| broadcast `completeAir` 실패 재시도 | 같은 5초                                                   | 위와 같음                                                             | 위와 같음                                                        | 위와 같음                                                  |
+| 고아 id `pending` 재시도            | 500ms, 고아 판정 10초 안에서만(최대 약 20번)               | 장애와 무관: `claimNext`가 성공해야 나온다. 장애면 throw → 위 경로    | 없음                                                             | 문제 없음                                                  |
+| `claimNext` 안의 `for (;;)`         | 없음. 버리기에 성공할 때만 다음 머리로(대기열 길이로 유한) | 장애면 throw로 빠져나감                                               | 버린 id마다 warn 1줄                                             | 문제 없음                                                  |
+| event tick                          | `setInterval(EVENT_TICK_MS)`(기본 30초), 겹치면 건너뜀     | 전: 73초 동안 걸려 tick이 대부분 건너뛰어짐. 후: tick마다 2초 안 실패 | 추적 주파수마다 tick마다 warn 1줄                                | 기본값은 괜찮음. itest(500ms)에선 주파수당 초당 2줄 → 요청 |
+| event 판정(onAir, 청취자 수 변경)   | 루프 아님(이벤트마다 1번)                                  | —                                                                     | 건마다 warn 1줄                                                  | 문제 없음                                                  |
+| radio 기동 정리                     | 1번, 재시도 없음                                           | 10초(자체 타임아웃) → 2초 안 실패, 기동 실패(exit 1)                  | 1건                                                              | 문제 없음(주석만 낡음 → 요청)                              |
+| `story.recover`(broadcast 기동)     | 1번                                                        | 2~3초 안 실패, 로그 후 기동 계속                                      | 1건                                                              | 문제 없음                                                  |
+| ioredis 재연결                      | 기본 retryStrategy, 최대 5초+jitter, 무한                  | —                                                                     | `attachRedisErrorLogging`: 장애당 1줄 + 복구 1줄                 | 문제 없음                                                  |
+
+요청:
+
+- (broadcast) `claim`/`completeAir` 실패 로그를 장애 구간에서 줄여 주세요. 지금은 시도마다 `logger.error(msg, err)`로 스택이 찍히고, 빨리 실패하게 되면서 주기가 약 78초/35초에서 5~8초(주파수마다)로 짧아졌다. 제안: 메시지 한 줄(`name: message` 첫 줄)만 남기고, 같은 주파수의 연속 실패는 첫 번째만 error, 이후는 생략하거나 debug, 성공하면 복구 한 줄. 재시도 간격 자체(5초)는 그대로 둬도 된다.
+- (event) tick 판정 실패 warn을 장애 구간에서 줄여 주세요. 추적 주파수마다 tick마다 한 줄이라, 장애·부하 테스트 설정(`EVENT_TICK_MS=500`)에서 주파수 10개면 초당 20줄이다. 제안: tick 단위로 실패를 모아 "n개 주파수 판정 실패: 첫 오류" 한 줄, 연속 실패 중에는 생략.
+- (radio) `radio.cleanup.ts`의 `PURGE_TIMEOUT_MS` 주석("ioredis retries ... about a minute")은 이제 맞지 않는다. Redis가 꺼져 있으면 정리는 2초 안에 `MaxRetriesPerRequestError`로 실패한다. 10초 타임아웃은 Redis가 느린 경우의 상한으로 남겨도 된다.
+- (main, C2 전에 결정) **기동할 때 Mongo가 꺼져 있으면 복구되지 않는다.** 첫 연결이 serverSelectionTimeoutMS 뒤 실패하면 mongoose는 다시 연결하지 않고(readyState 0), 그 뒤 모든 Mongo 연산이 `bufferTimeoutMS`(기본 10초) 동안 버퍼에 있다가 "buffering timed out"으로 실패한다. 닫힌 포트로 확인했다(두 번 연속 10002ms). 5초 목표를 넘고, Mongo가 살아나도 서버를 재시작해야 한다. 실행 중에 Mongo가 꺼지는 경우(C2)는 이 문제가 없다(드라이버가 재연결, 연산은 3초에 `MongoServerSelectionError`). 후보: `onConnectionCreate`에서 첫 연결 실패 시 `openUri` 재시도, `bufferTimeoutMS`를 serverSelectionTimeoutMS 이하로. infra라 이 worktree에서도 고칠 수 있지만 지시 범위(옵션 하나)를 넘는 설계라 남긴다.
+- (main, C1 관찰 포인트) `commandTimeout`으로 실패한 명령은 취소되지 않는다. 이미 Redis에 보낸 명령은 나중에 실행될 수 있고, offline 큐에 있던 명령도 다음 flush(재연결 시도 2번마다) 전에 재연결되면 ready 직후 전송된다. 그래서 클라이언트는 INTERNAL을 받았는데 tune(EVAL)·submit(RPUSH)·disconnect의 leave가 복구 직후 반영될 수 있다. submit은 clientRequestId로 멱등이고 tune은 클라이언트 재tune으로 수렴하지만, C1의 "Redis 재시작 뒤 청취자 수가 실제와 맞는지"에서 이 경로를 의심해 볼 것.
 
 ### sync (서버)
 
