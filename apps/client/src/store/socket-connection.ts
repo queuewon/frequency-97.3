@@ -29,6 +29,8 @@ export function createSocketConnection(
         emit({ type: RadioEvent.Listeners, payload });
       const onSubmitted: ServerToClientEvents[typeof StoryEvent.Submitted] = (payload) =>
         emit({ type: StoryEvent.Submitted, payload });
+      const onSnapshot: ServerToClientEvents[typeof StoryEvent.Snapshot] = (payload) =>
+        emit({ type: StoryEvent.Snapshot, payload });
       const onAir: ServerToClientEvents[typeof BroadcastEvent.OnAir] = (payload) =>
         emit({ type: BroadcastEvent.OnAir, payload });
       const onEnded: ServerToClientEvents[typeof BroadcastEvent.Ended] = (payload) =>
@@ -40,6 +42,7 @@ export function createSocketConnection(
 
       socket.on(RadioEvent.Listeners, onListeners);
       socket.on(StoryEvent.Submitted, onSubmitted);
+      socket.on(StoryEvent.Snapshot, onSnapshot);
       socket.on(BroadcastEvent.OnAir, onAir);
       socket.on(BroadcastEvent.Ended, onEnded);
       socket.on(AnomalyEvent.Anomaly, onAnomaly);
@@ -47,6 +50,7 @@ export function createSocketConnection(
       return () => {
         socket.off(RadioEvent.Listeners, onListeners);
         socket.off(StoryEvent.Submitted, onSubmitted);
+        socket.off(StoryEvent.Snapshot, onSnapshot);
         socket.off(BroadcastEvent.OnAir, onAir);
         socket.off(BroadcastEvent.Ended, onEnded);
         socket.off(AnomalyEvent.Anomaly, onAnomaly);

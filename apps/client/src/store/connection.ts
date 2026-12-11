@@ -12,6 +12,7 @@ import type {
   StoryEvent,
   StorySubmitAck,
   StorySubmitPayload,
+  StorySnapshotPayload,
   StorySubmittedPayload,
 } from '@frequency/contracts';
 
@@ -19,6 +20,8 @@ import type {
 export type ServerEvent =
   | { type: typeof RadioEvent.Listeners; payload: RadioListenersPayload }
   | { type: typeof StoryEvent.Submitted; payload: StorySubmittedPayload }
+  // Sent only to the tuning socket, after the other catch-up events and before the tune ack.
+  | { type: typeof StoryEvent.Snapshot; payload: StorySnapshotPayload }
   | { type: typeof BroadcastEvent.OnAir; payload: BroadcastOnAirPayload }
   | { type: typeof BroadcastEvent.Ended; payload: BroadcastEndedPayload }
   | { type: typeof AnomalyEvent.Anomaly; payload: AnomalyPayload }

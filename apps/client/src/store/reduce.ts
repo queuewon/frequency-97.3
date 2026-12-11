@@ -7,10 +7,12 @@ import {
   formatFrequency,
   RadioEvent,
   StoryErrorCode,
+  STORY_RECENT_LIMIT,
   StoryEvent,
+  type StorySubmittedPayload,
 } from '@frequency/contracts';
 import type { ServerEvent } from './connection';
-import { type Action, ClientErrorCode, type ClientState, RECENT_SUBMITTED_LIMIT } from './state';
+import { type Action, ClientErrorCode, type ClientState } from './state';
 
 // Snap to the 0.1 MHz grid and clamp to the band.
 export function normalizeDial(value: number): number {
@@ -30,6 +32,24 @@ export function acceptsFrequency(state: ClientState, frequency: number): boolean
   return (
     state.connected && accepted !== null && formatFrequency(accepted) === formatFrequency(frequency)
   );
+}
+
+// Merges two lists of submitted notices: one entry per storyId (the first one
+// seen wins, so `primary` takes precedence), newest submittedAt first, at most
+// STORY_RECENT_LIMIT. Ties keep their input order (primary before secondary).
+export function mergeRecentSubmitted(
+  primary: readonly StorySubmittedPayload[],
+  secondary: readonly StorySubmittedPayload[],
+): StorySubmittedPayload[] {
+  const seen = new Set<string>();
+  const unique: StorySubmittedPayload[] = [];
+  for (const item of [...primary, ...secondary]) {
+    if (seen.has(item.storyId)) continue;
+    seen.add(item.storyId);
+    unique.push(item);
+  }
+  const time = (item: StorySubmittedPayload) => Date.parse(item.submittedAt) || 0;
+  return unique.sort((a, b) => time(b) - time(a)).slice(0, STORY_RECENT_LIMIT);
 }
 
 // Per-frequency data; cleared whenever the frequency changes or the link drops.
@@ -217,7 +237,17 @@ function reduceServerEvent(state: ClientState, event: ServerEvent): ClientState 
       return {
         ...state,
         queueLength: event.payload.queueLength,
-        recentSubmitted: [event.payload, ...state.recentSubmitted].slice(0, RECENT_SUBMITTED_LIMIT),
+        recentSubmitted: mergeRecentSubmitted([event.payload], state.recentSubmitted),
+      };
+    case StoryEvent.Snapshot:
+      // Arrives before the tune ack (accepted through pendingTune, like listeners
+      // and onAir); tuneAcked leaves recentSubmitted alone. Merged, not replaced:
+      // a story:submitted may overtake the snapshot the server read earlier.
+      // queueLength takes the snapshot value; the next event corrects it.
+      return {
+        ...state,
+        queueLength: event.payload.queueLength,
+        recentSubmitted: mergeRecentSubmitted(state.recentSubmitted, event.payload.recent),
       };
     case BroadcastEvent.OnAir:
       return { ...state, onAir: event.payload, queueLength: event.payload.queueLength };
