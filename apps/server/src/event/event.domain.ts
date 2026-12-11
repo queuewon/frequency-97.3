@@ -94,11 +94,13 @@ export function pickLine(lines: readonly string[], id: string): string {
 // from the result, given the public range FREQUENCY_MIN..FREQUENCY_MAX: only
 // a digit whose ten replacements leave at least two valid frequencies
 // (maskCandidates) may be masked, e.g. never the 9 of 97.3 ("▒7.3" -> only
-// 97.3). Which candidate is chosen deterministically from rumorId.
+// 97.3). Which candidate is chosen deterministically from the formatted
+// frequency itself, so every rumor about one frequency masks the same digit:
+// overlaying several hints for it never narrows it down further.
 // Every in-range frequency has at least one such digit (the ones digit
 // always qualifies; checked over the whole range in the spec). Throws for a
 // frequency without one, which can only be out of range.
-export function maskFrequency(frequency: number, rumorId: string): string {
+export function maskFrequency(frequency: number): string {
   const exact = formatFrequency(frequency);
   const positions = [...exact].flatMap((_, index) =>
     maskCandidates(exact, index).length >= 2 ? [index] : [],
@@ -106,7 +108,7 @@ export function maskFrequency(frequency: number, rumorId: string): string {
   if (positions.length === 0) {
     throw new Error(`maskFrequency: no digit of ${exact} can be masked safely`);
   }
-  const index = positions[hashString(rumorId) % positions.length];
+  const index = positions[hashString(exact) % positions.length];
   return exact.slice(0, index) + MASK_CHAR + exact.slice(index + 1);
 }
 

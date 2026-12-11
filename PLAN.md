@@ -179,7 +179,7 @@ room 이름 규칙:
   - 송출 상태는 `BroadcastService.getCurrent`(공개 API)로 읽는다. event가 broadcast에 의존하고 그 반대는 없다.
 - 전체 알림(`event:rumor`):
   - 이상 현상이 발화하면 전체 쿨다운 `event:rumor:cooldown`(SET NX PX 60초×scale)을 잡은 경우에만 접속한 모든 소켓에 보낸다. 여러 주파수에서 동시에 터져도 알림이 쏟아지지 않게 하려는 것이다.
-  - frequencyHint는 발생 주파수의 숫자 하나를 ▒로 가린 문자열이다(가릴 자리는 rumorId로 결정). message는 서버 문장 목록에서 고르고, durationMs는 5초×scale.
+  - frequencyHint는 발생 주파수의 숫자 하나를 ▒로 가린 문자열이다(가릴 자리는 주파수로 결정해 같은 주파수는 늘 같은 자리). message는 서버 문장 목록에서 고르고, durationMs는 5초×scale.
   - 클라이언트는 지직거리는 글리치로 몇 초간 띄운다. 조건·종류는 숨긴다.
 - 중복 방지: Redis Lua 한 번으로 원자적으로 판단한다.
   - `event:active:<freq>`(진행 중 이상 현상 JSON, PX=길이)가 있으면 아무것도 안 한다(주파수마다 한 번에 하나).
@@ -210,11 +210,12 @@ main이 깐 공통 토대 (2026-12-11):
   - `isReversalTarget`, `pickLine`(같은 id → 같은 문장): FNV-1a 32bit 해시(broadcast `pickVoiceId`와 같은 방식, event 안에 따로 둠)
   - `maskFrequency`: 숫자 하나만 가리고 점은 유지
     - 공개 범위(87.5~108.0, 0.1 단위)에서 가린 자리에 0~9를 넣어 나오는 유효 주파수가 2개 이상인 자리만 가린다(`maskCandidates`, 예: `▒7.3`·`108.▒`처럼 하나로 복원되는 자리는 안 가림). 일의 자리는 206개 주파수 모두에서 후보라 후보가 없는 경우는 없다(전 범위 테스트로 확인).
+    - 가릴 자리는 rumorId가 아니라 `formatFrequency` 문자열 해시로 고른다. 같은 주파수의 rumor는 늘 같은 자리를 가려서 여러 개를 겹쳐도 정확한 주파수가 복원되지 않는다(97.3 → `9▒.3`).
   - `activeKey` / `cooldownKey`는 `formatFrequency` 사용, `parseTimeScale`은 `BROADCAST_DURATION_SCALE`과 같은 규칙
   - 추가: `scaleMs(base, scale)` = `max(1, round(base × scale))` (PX와 durationMs는 양의 정수)
 - [x] Lua 스크립트(`event.scripts.ts`의 `FIRE_ANOMALY_SCRIPT`): active 있으면 `'busy'`, 쿨다운 SET NX 실패면 `'cooldown'`, 성공하면 active SET 후 `'fired'`
 - [x] 서비스 판정 흐름: 맞는 규칙을 표 순서대로 시도한다. busy면 중단하고, cooldown이면 다음 규칙으로 간다. 발화하면 구독자에게 `onAnomaly` → 전체 쿨다운을 잡았으면 `onRumor` → Mongo 기록 순서로 처리한다. Mongo 실패는 경고 한 줄만 남긴다.
-  - payload는 시도마다 만들어 Lua에 넘긴다(anomalyId = `randomUUID`, message = `pickLine(lines, anomalyId)`). rumor의 frequencyHint·message는 rumorId로 고른다.
+  - payload는 시도마다 만들어 Lua에 넘긴다(anomalyId = `randomUUID`, message = `pickLine(lines, anomalyId)`). rumor의 message는 rumorId로, frequencyHint는 주파수로 고른다.
   - Redis/getCurrent 실패도 경고 한 줄이고 판정만 건너뛴다. `notifyListeners`는 throw하지 않고, 내부 판정 Promise는 reject하지 않는다.
 - [x] 주파수별 청취자 수와 1명이 된 시각 기록(1명이 아니게 되면 초기화, 0이면 목록에서 뺌). 1→1로 다시 알려 오면 시각을 유지한다.
 - [x] 송출 상태는 `BroadcastService.getCurrent`로 읽는다

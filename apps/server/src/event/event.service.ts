@@ -369,7 +369,7 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     const rumorId = randomUUID();
     const rumor: RumorPayload = {
       rumorId,
-      frequencyHint: maskFrequency(anomaly.frequency, rumorId),
+      frequencyHint: maskFrequency(anomaly.frequency),
       message: pickLine(RUMOR_LINES, rumorId),
       startedAt: this.now().toISOString(),
       durationMs: scaleMs(RUMOR_DURATION_MS, this.timeScale),
