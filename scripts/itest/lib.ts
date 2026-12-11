@@ -8,22 +8,25 @@ import { Redis } from 'ioredis';
 import { MongoClient, ObjectId } from 'mongodb';
 import { io, type Socket } from 'socket.io-client';
 import {
+  AnomalyEvent,
   BroadcastEvent,
   RadioEvent,
   StoryEvent,
+  type AnomalyPayload,
   type BroadcastEndedPayload,
   type BroadcastOnAirPayload,
   type ClientToServerEvents,
   type RadioListenersPayload,
   type RadioTuneAck,
+  type RumorPayload,
   type ServerToClientEvents,
   type StorySubmitAck,
   type StorySubmitPayload,
   type StorySubmittedPayload,
 } from '../../packages/contracts/dist/index.js';
 
-export { BroadcastEvent, RadioEvent, StoryEvent, ObjectId };
-export type { BroadcastOnAirPayload, BroadcastEndedPayload };
+export { AnomalyEvent, BroadcastEvent, RadioEvent, StoryEvent, ObjectId };
+export type { AnomalyPayload, BroadcastOnAirPayload, BroadcastEndedPayload, RumorPayload };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -35,6 +38,8 @@ export const REDIS_URL = 'redis://localhost:6379/15';
 export const MONGO_URI = 'mongodb://localhost:27017/frequency_itest';
 const MONGO_DB = 'frequency_itest';
 export const SCALE = 0.05;
+export const EVENT_TIME_SCALE = 0.1;
+export const EVENT_TICK_MS = 500;
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const t0 = Date.now();
@@ -109,7 +114,10 @@ export function compose(...args: string[]): string {
 // ---- Server process ----
 let server: ChildProcess | null = null;
 
-export async function startServer(label = 'start'): Promise<number> {
+export async function startServer(
+  label = 'start',
+  envOverride: Record<string, string> = {},
+): Promise<number> {
   if (server) throw new Error('server already running');
   appendFileSync(LOG_FILE, `\n--- server ${label} @ ${new Date().toISOString()} ---\n`);
   const child = spawn('node', [join(ROOT, 'apps/server/dist/main.js')], {
@@ -120,7 +128,10 @@ export async function startServer(label = 'start'): Promise<number> {
       REDIS_URL,
       MONGO_URI,
       BROADCAST_DURATION_SCALE: String(SCALE),
+      EVENT_TIME_SCALE: String(EVENT_TIME_SCALE),
+      EVENT_TICK_MS: String(EVENT_TICK_MS),
       NO_COLOR: '1',
+      ...envOverride,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -181,9 +192,13 @@ type AppSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
 export interface Rec {
   t: number;
+  // Global arrival order across all clients (events and acks).
+  seq: number;
   event: string;
   payload: unknown;
 }
+let arrival = 0;
+export const nextSeq = () => ++arrival;
 
 export class Client {
   readonly socket: AppSocket;
@@ -199,12 +214,14 @@ export class Client {
       forceNew: true,
     });
     const record = (event: string) => (payload: unknown) => {
-      this.events.push({ t: now(), event, payload });
+      this.events.push({ t: now(), seq: nextSeq(), event, payload });
     };
     this.socket.on(BroadcastEvent.OnAir, record(BroadcastEvent.OnAir));
     this.socket.on(BroadcastEvent.Ended, record(BroadcastEvent.Ended));
     this.socket.on(StoryEvent.Submitted, record(StoryEvent.Submitted));
     this.socket.on(RadioEvent.Listeners, record(RadioEvent.Listeners));
+    this.socket.on(AnomalyEvent.Anomaly, record(AnomalyEvent.Anomaly));
+    this.socket.on(AnomalyEvent.Rumor, record(AnomalyEvent.Rumor));
   }
 
   connected(): Promise<void> {
@@ -217,6 +234,19 @@ export class Client {
 
   tune(frequency: number): Promise<RadioTuneAck> {
     return this.socket.timeout(5000).emitWithAck(RadioEvent.Tune, { frequency });
+  }
+
+  // tune plus the arrival time/seq of its ack (to order it against events).
+  async tuneTimed(frequency: number): Promise<{ ack: RadioTuneAck; t: number; seq: number }> {
+    const ack = await this.tune(frequency);
+    return { ack, t: now(), seq: nextSeq() };
+  }
+
+  anomalies() {
+    return this.of<AnomalyPayload>(AnomalyEvent.Anomaly);
+  }
+  rumors() {
+    return this.of<RumorPayload>(AnomalyEvent.Rumor);
   }
 
   submit(payload: StorySubmitPayload): Promise<StorySubmitAck> {
