@@ -264,6 +264,48 @@ main이 깐 공통 토대 (2026-12-11):
 
 요청: 없음
 
+### 통합 확인 결과 (2026-12-11)
+
+5단계와 같은 환경에서 확인했다. 실제 서버(PORT 3999), Redis db15, Mongo `frequency_itest`, `BROADCAST_DURATION_SCALE=0.05`이고 여기에 `EVENT_TIME_SCALE=0.1`, `EVENT_TICK_MS=500`을 더했다. 스크립트는 `scripts/itest/event.ts`(11~20)이고 `run.ts`가 등록한다.
+
+scale 0.1에서 실제 값은 WHISPER 900ms / 쿨다운 9s, crowd 600ms / 18s, ghost 6s, reversed 쿨다운 30s, rumor 쿨다운 6s다. 서버는 이상 현상이 발생할 때 로그를 남기지 않는다. 그래서 근거는 클라이언트 수신, Redis PTTL, Mongo `anomalies` 문서이고, 서버 로그는 경고·에러 유무를 보는 데 썼다.
+
+| #   | 항목                        | 결과 | 근거(측정값)                                                                                                                                                                                                                                                                   |
+| --- | --------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 11  | 저주 주파수 104.4           | 통과 | WHISPER가 tune 4ms 뒤에 왔다. message는 `WHISPER_LINES` 안에 있고 payload에 `ruleId` 키가 없다. 88.1의 C는 받은 것이 없다. 문서 1개(`cursed-104.4`, listenerCount 1, rumorSent true)                                                                                           |
+| 12  | 동시 tune 50개(99.1)        | 통과 | 50개 소켓 모두 고유 anomalyId 1개(STATIC). 그대로 센 수는 50개 모두 2번(계약상 허용). 문서 1개(listenerCount 50), crowd 쿨다운 PTTL 17982(기대 18000)                                                                                                                          |
+| 13  | 중간 입장                   | 통과 | D는 발생 3ms 뒤에 tune했고 event:anomaly(seq 2658)가 ack(seq 2659)보다 먼저 왔다. anomalyId와 startedAt이 같다. 끝난 뒤 다시 tune하면 받지 않는다(active 키 없음)                                                                                                              |
+| 14  | 쿨다운                      | 통과 | 1.4s 뒤(PTTL 7582) 다시 들어오면 없음. 쿨다운은 발생 9005ms 뒤에 끝났고, 그 뒤 들어오면 새 anomalyId. 문서 2개                                                                                                                                                                 |
+| 15  | tick 재발생                 | 통과 | 99.1에 3명이 그대로 머무는 동안 쿨다운 만료 18ms 뒤에 새 STATIC이 왔다(첫 발생과 18018ms 차이)                                                                                                                                                                                 |
+| 16  | 재기동(scale 0.1)           | 통과 | 재기동에 0.47s밖에 안 걸려 active(600ms)가 86ms 남아 있었다. 다시 tune한 5개 소켓 모두 원래 anomalyId를 받았고 새 이상 현상은 없다(쿨다운 PTTL 17494 유지). 문서 1개                                                                                                           |
+| 16b | 재기동(scale 1, WHISPER 9s) | 통과 | kill -9 → 재기동 396ms. 발생 442ms 뒤 다시 tune한 두 소켓이 같은 anomalyId·startedAt을 ack보다 먼저 받았다. 새 이상 현상 없음, 문서 1개                                                                                                                                        |
+| 17  | Mongo 정지                  | 통과 | tune 6ms 뒤 anomaly가 오고 ack는 7ms(이상 현상이 막히지 않음). `anomaly history write … failed: MongoServerSelectionError …` 경고는 **tune 30.4초 뒤** 스택 없이 한 줄로 찍혔다. 복구 후 다음 이상 현상은 47ms 안에 기록됐다. 정지 중 이상 현상은 기록되지 않았다(재시도 없음) |
+| 18  | 전체 알림                   | 통과 | C(88.1)와 E(tune 안 함)가 rumor를 1번씩 받았다. hint는 `10▒.4`, payload에 frequency·kind 없음. 1.0s 뒤 99.1 crowd에는 rumor가 없다(전체 쿨다운 PTTL 5597). rumorSent는 whisper true, crowd false                                                                               |
+| 19  | 없는 청취자                 | 통과 | 91.1에 혼자 머물자 6498ms 뒤 GHOST_LISTENER(message 있음)가 왔다. `radio:listeners`는 count 1만 왔다. 92.1에서는 B가 3s에 들어와 7s에 나갔는데 7s까지 안 터졌고, B가 나가고 6176ms 뒤에 터졌다(혼자 시각 다시 시작)                                                            |
+| 20  | 역송출                      | 통과 | 사연 30개 중 대상은 7·10·17·20·27·30번이고 첫 대상은 7번째다. REVERSED는 7·27번 송출 중에만 왔다(storyId 일치, onAir 다음). 10·17·20·30번은 쿨다운(30s) 안이라 안 터졌다. 대상이 아닌 사연 송출 중에는 아무 이상 현상도 없다                                                   |
+| 21  | 회귀 1~10                   | 통과 | 이벤트 env를 넣은 상태로 65/66 통과. 8번 '실패 로그 2회 이상'만 기본 관찰 창 40s에서 1회라 FAIL이었다. `OBS_MS=75000`으로 다시 돌리면 2회, 간격 35007ms로 5단계와 같다                                                                                                         |
+
+witching-hour(KST 03시)는 실제 시각을 바꿀 수 없어 단위 테스트(`event.domain.spec.ts`)로만 확인했다. 개발용 Redis db0의 `event:*` 키는 0개이고 Mongo `frequency` DB에는 손대지 않았다. 17번과 8번이 끝난 뒤 mongo 컨테이너는 healthy로 돌아왔다.
+
+예상과 다른 점:
+
+- 같은 이상 현상이 한 소켓에 2번 간다. 12번에서는 50개 소켓 **모두** 같은 anomalyId를 2번 받았고, 11번의 A도 2번 받았다. tune 처리에서 room join → `radio:listeners` 방송 → `notifyListeners`(판정 시작) → `getActive` 순서로 돌기 때문에, 판정이 `getActive`보다 먼저 끝나면 room 방송과 tune 재전송을 둘 다 받는다. 계약(`AnomalyEvent.Anomaly` 주석)과 클라이언트의 anomalyId 중복 무시가 전제한 동작이다.
+- 16번(scale 0.1)에서 active가 재기동 전에 끝날 것으로 예상했지만, 로컬 재기동이 0.4s라 active가 86ms 남아 있었다. 그래서 0.1에서도 같은 anomalyId가 이어지는 것까지 확인됐다.
+- 첫 실행에서는 발생 후 6~7ms 만에 kill -9를 해서 Mongo 이력이 남지 않았다(16·16b 모두 문서 0개). at-most-once 설계대로다. 판정용 실행은 이력이 기록된 뒤(약 30ms) kill했다.
+- 17번 경고는 Mongoose 버퍼(10s)가 아니라 드라이버 `serverSelectionTimeoutMS`(30s) 뒤에 찍혔다(5단계와 같은 원인). 그 30초 동안 이상 현상 전달은 막히지 않았다. `BroadcastService`의 `completeAir` 실패와 달리 스택이 없는 한 줄이다.
+- 20번: scale 0.1(쿨다운 30s)에서도 대상 6개 중 4개가 쿨다운 때문에 안 터졌다. 실제 값(300s)에서는 한 주파수에서 5분에 한 번이 최대다.
+- 1~10 회귀 중 혼자 머무는 소켓이 있는 항목(7번, 8번 등)에서는 ghost-listener가 터진다. 8번에서는 그 이력 쓰기 경고가 함께 찍혔다. 기존 판정에는 영향이 없었다.
+
+### 후속(9단계 후보)
+
+- 발생 로그: 이상 현상이 발생해도 서버 로그에 아무것도 남지 않는다. 운영에서 "왜 터졌나/안 터졌나"를 볼 수 없으므로, 발생 시 info 한 줄(frequency, ruleId, anomalyId, rumorSent)을 검토한다. 관리자 화면 이력만으로 충분한지 8단계와 맞춰 정한다.
+- 중복 전송 줄이기(선택): tune한 소켓이 room 방송과 `getActive` 재전송을 둘 다 받는 경우가 흔하다(12번에서 100%). 계약상 문제는 없지만 트래픽이 두 배가 된다. 예를 들어 `getActive` 결과의 startedAt이 join 이후면 재전송을 건너뛰는 방식을 검토할 수 있다.
+- 이력 유실: Mongo 장애 중 발생한 이상 현상과, 발생 직후 크래시된 이상 현상의 이력은 재시도 없이 사라진다(17·16 첫 실행). 관리자 화면에 완전한 이력이 필요해지면 재시도나 Redis 버퍼를 검토한다.
+- Mongo 서버 선택 타임아웃 30초: 5단계 후속 항목과 같은 원인이다. 이력 경고도 30초 늦게 드러난다.
+- reversed-broadcast 쿨다운(300s)과 대상 비율(1/5)이 겹쳐서, 대상 사연 대부분이 실제로는 뒤집히지 않는다. 기획 의도에 맞는지 확인한다.
+- witching-hour 통합 확인 수단이 없다(시각 주입은 `EventServiceOptions.now`뿐이고 환경변수로 노출되지 않음). 필요하면 테스트 전용 시계 오프셋을 검토하되, 운영 env에 노출하지 않는 방식이어야 한다.
+- itest 하네스: 8번 기본 관찰 창(`OBS_MS` 40000)으로는 '실패 로그 2회 이상'을 볼 수 없다(두 번째 실패가 약 65초). 기본값을 75000으로 올린다.
+
 ## 후속 작업
 
 gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병렬로 나눈다. MVP 범위 안에서 처리한다.
