@@ -39,9 +39,14 @@ export function setDisabled(
 
 // A piece of the screen. update() gets the previous state (null on the first
 // render) and touches only the nodes whose slice of state changed.
+// tick() is for time-based display (anomalies and rumors end with no state
+// change): the app calls it every animation frame while one may be running,
+// and once more right after it is replaced or cleared. It must only write
+// what differs (setText, classList.toggle, ...).
 export interface Component {
   readonly element: HTMLElement;
   update(state: ClientState, previous: ClientState | null): void;
+  tick?(state: ClientState, nowMs: number): void;
   dispose?(): void;
 }
 

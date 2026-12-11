@@ -19,15 +19,34 @@ export function broadcastProgress(
   onAir: Pick<BroadcastOnAirPayload, 'startedAt' | 'durationMs' | 'content'>,
   nowMs: number,
 ): BroadcastProgress {
-  const durationMs = Math.max(0, onAir.durationMs);
-  const startedMs = Date.parse(onAir.startedAt);
-  const rawElapsed = Number.isNaN(startedMs) ? 0 : nowMs - startedMs;
-  const elapsedMs = Math.min(durationMs, Math.max(0, rawElapsed));
-  const ratio = durationMs === 0 ? 1 : elapsedMs / durationMs;
+  const { elapsedMs, remainingMs, ratio } = timeWindow(onAir.startedAt, onAir.durationMs, nowMs);
   return {
     elapsedMs,
-    remainingMs: durationMs - elapsedMs,
+    remainingMs,
     ratio,
     typedLength: Math.floor(onAir.content.length * ratio),
+  };
+}
+
+export interface TimeWindow {
+  // Unclamped nowMs - startedAt (negative when the server clock is ahead).
+  rawElapsedMs: number;
+  elapsedMs: number;
+  remainingMs: number;
+  ratio: number;
+}
+
+// Position inside [startedAt, startedAt + durationMs] at nowMs, clamped to it.
+// Same clock-skew limitation as broadcastProgress.
+export function timeWindow(startedAt: string, durationMs: number, nowMs: number): TimeWindow {
+  const duration = Math.max(0, durationMs);
+  const startedMs = Date.parse(startedAt);
+  const rawElapsedMs = Number.isNaN(startedMs) ? 0 : nowMs - startedMs;
+  const elapsedMs = Math.min(duration, Math.max(0, rawElapsedMs));
+  return {
+    rawElapsedMs,
+    elapsedMs,
+    remainingMs: duration - elapsedMs,
+    ratio: duration === 0 ? 1 : elapsedMs / duration,
   };
 }

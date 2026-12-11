@@ -1,6 +1,8 @@
 import type {
+  AnomalyPayload,
   BroadcastOnAirPayload,
   RadioTuneAck,
+  RumorPayload,
   StorySubmitAck,
   StorySubmitPayload,
   StorySubmitResult,
@@ -57,6 +59,12 @@ export interface ClientState {
   // null = unknown: only story:submitted / broadcast:onAir / broadcast:ended carry it.
   queueLength: number | null;
   onAir: BroadcastOnAirPayload | null;
+  // Last anomaly the server sent for this frequency. Kept after it ends: whether
+  // it is still running is computed from startedAt + durationMs and "now" by the
+  // pure selectors in anomaly-time.ts (the store never holds "now").
+  anomaly: AnomalyPayload | null;
+  // Last global notice, whatever the frequency. Survives tuning; cleared on disconnect.
+  rumor: RumorPayload | null;
   // Newest first, at most RECENT_SUBMITTED_LIMIT. Content is not part of the event.
   recentSubmitted: readonly StorySubmittedPayload[];
   draft: Draft;
@@ -99,6 +107,8 @@ export function createInitialState(clientRequestId: string): ClientState {
     listeners: null,
     queueLength: null,
     onAir: null,
+    anomaly: null,
+    rumor: null,
     recentSubmitted: [],
     draft: { content: '', nickname: '' },
     clientRequestId,

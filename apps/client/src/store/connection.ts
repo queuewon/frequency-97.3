@@ -1,4 +1,6 @@
 import type {
+  AnomalyEvent,
+  AnomalyPayload,
   BroadcastEndedPayload,
   BroadcastEvent,
   BroadcastOnAirPayload,
@@ -6,6 +8,7 @@ import type {
   RadioListenersPayload,
   RadioTuneAck,
   RadioTunePayload,
+  RumorPayload,
   StoryEvent,
   StorySubmitAck,
   StorySubmitPayload,
@@ -17,7 +20,10 @@ export type ServerEvent =
   | { type: typeof RadioEvent.Listeners; payload: RadioListenersPayload }
   | { type: typeof StoryEvent.Submitted; payload: StorySubmittedPayload }
   | { type: typeof BroadcastEvent.OnAir; payload: BroadcastOnAirPayload }
-  | { type: typeof BroadcastEvent.Ended; payload: BroadcastEndedPayload };
+  | { type: typeof BroadcastEvent.Ended; payload: BroadcastEndedPayload }
+  | { type: typeof AnomalyEvent.Anomaly; payload: AnomalyPayload }
+  // The only event not tied to a frequency (sent to every connected socket).
+  | { type: typeof AnomalyEvent.Rumor; payload: RumorPayload };
 
 // The only surface the store needs from the transport. Kept small so tests can
 // pass a fake instead of mocking socket.io-client.

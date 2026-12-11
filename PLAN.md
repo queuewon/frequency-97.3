@@ -236,20 +236,30 @@ main이 깐 공통 토대 (2026-12-11):
 
 담당: `apps/client/src/` 안(store, ui, audio). 서버와 contracts는 수정하지 않는다.
 
-- [ ] store: 진행 중 이상 현상 상태
+- [x] store: 진행 중 이상 현상 상태
   - 수용 규칙은 `broadcast:onAir`와 같다: tune 대기 중이면 요청 주파수, 아니면 확정 주파수와 `formatFrequency`가 같을 때만 받는다
   - anomalyId 중복 무시, tune 시작·끊김 시 비움
   - 끝 계산은 렌더러가 `startedAt + durationMs`와 now로 한다(store에 now 없음, `broadcastProgress`처럼 순수 선택자)
-- [ ] store: `event:rumor`는 주파수와 무관하게 받는다. rumorId 중복 무시, tune해도 안 지움, 끊기면 비움
-- [ ] 선택자: REVERSED는 지금 onAir의 storyId와 같을 때만 효과. GHOST_LISTENER는 표시용 청취자 수 = 실제 + 1(실제 상태는 안 바꿈)
-- [ ] ui
+- [x] store: `event:rumor`는 주파수와 무관하게 받는다. rumorId 중복 무시, tune해도 안 지움, 끊기면 비움
+- [x] 선택자: REVERSED는 지금 onAir의 storyId와 같을 때만 효과. GHOST_LISTENER는 표시용 청취자 수 = 실제 + 1(실제 상태는 안 바꿈)
+- [x] ui
   - 이상 현상 패널: 종류 한국어 이름, 문장 타자 효과, 남은 시간
   - REVERSED: ON AIR 본문을 거꾸로 + 섞인 문장
   - GHOST_LISTENER: 청취자 수 +1 깜빡임과 가짜 접수 알림
   - 전체 알림: 화면 위 지직거리는 글리치 띠(frequencyHint + message, 몇 초)
-- [ ] audio: STATIC(잡음 크게), SILENCE(음성·잡음 모두 음소거), WHISPER(낮은 웅얼거림), REVERSED(음성 흔들림), 전체 알림(짧은 지직 소리). 끝나면 원래대로
-- [ ] 비주얼 디자인은 맨 마지막 단계라 기능만, 기존 스타일 수준으로
-- [ ] store 테스트(Vitest)
+- [x] audio: STATIC(잡음 크게), SILENCE(음성·잡음 모두 음소거), WHISPER(낮은 웅얼거림), REVERSED(음성 흔들림), 전체 알림(짧은 지직 소리). 끝나면 원래대로
+- [x] 비주얼 디자인은 맨 마지막 단계라 기능만, 기존 스타일 수준으로
+- [x] store 테스트(Vitest)
+- [ ] 서버 event 모듈과 병합 후 브라우저 통합 확인
+
+구현 메모:
+
+- 상태: `anomaly`(이 주파수의 마지막 이상 현상, 끝나도 남겨 두고 진행 여부는 선택자로 판단), `rumor`(마지막 전체 알림 하나). `anomaly`는 `CLEARED_STATION`에 들어가 tune 시작·끊김·`STORY_NOT_TUNED`에서 비고, 확정이 null이 되는 tune `INTERNAL`·timeout에서도 비운다. `rumor`는 끊길 때만 비운다.
+- `reduceServerEvent`는 rumor(frequency 없음)를 수용 규칙 앞에서 따로 처리한다(연결 중일 때만). anomaly는 기존 `acceptsFrequency`를 그대로 통과한 것만 받는다. 같은 id면 상태 참조를 그대로 돌려줘서 구독자가 불리지 않는다.
+- 순수 선택자 `store/anomaly-time.ts`: `anomalyProgress`, `activeAnomaly`, `rumorVisible`, `displayedListenerCount`, `reversedOnAir`. 경과 계산은 `broadcast-time.ts`의 `timeWindow`를 `broadcastProgress`와 공유한다. 끝 경계: `now === startedAt + durationMs`부터 끝난 것으로 본다. 서버 시계가 앞서 startedAt이 미래면 경과 0으로 clamp하고 진행 중으로 본다(시계 차 한계는 송출과 같다).
+- 역송출 문자열: 본문을 코드포인트 단위로 뒤집고 가운데에 `…message…`를 끼운다. 타자 위치는 송출과 같은 비율.
+- audio: 순수 함수 `anomalySound(state, now)`가 효과를 고르고(REVERSED는 대상 사연이 송출 중일 때만), `connectAudio`가 적용한 뒤 이상 현상 끝 시각에 타이머로 한 번 더 sync해서 원래대로 돌린다. SILENCE는 음성을 멈추지 않고 voice bus gain만 0으로 내리므로 끝나면 송출 소리가 그대로 이어진다. 전체 알림 지직 소리는 destination으로 바로 가서 SILENCE 중에도 들린다. rumorId마다 한 번, 보이는 동안에만. 전원 ON 전에는 sync가 돌지 않아 소리가 없다.
+- ui: `Component.tick?(state, now)`를 추가했다. 앱이 rAF 하나로, 이상 현상이 진행 중이거나 (전원 ON 뒤) 전체 알림이 보이는 동안만 tick을 부르고, `anomaly`·`rumor`가 바뀌면 즉시 한 번 다시 돈다. tick은 바뀐 값만 쓴다. 화면 전체 효과는 `.radio[data-anomaly]`(STATIC 흔들림, SILENCE 어둡게, WHISPER 약한 흐림, REVERSED 색조, GHOST 없음).
 
 요청: 없음
 

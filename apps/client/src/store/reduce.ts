@@ -1,4 +1,5 @@
 import {
+  AnomalyEvent,
   BroadcastEvent,
   CommonErrorCode,
   FREQUENCY_MAX,
@@ -36,6 +37,7 @@ const CLEARED_STATION = {
   listeners: null,
   queueLength: null,
   onAir: null,
+  anomaly: null,
   recentSubmitted: [],
 } as const satisfies Partial<ClientState>;
 
@@ -50,6 +52,7 @@ export function reduce(state: ClientState, action: Action): ClientState {
       return {
         ...state,
         ...CLEARED_STATION,
+        rumor: null,
         connected: false,
         tunedFrequency: null,
         pendingTune: null,
@@ -94,7 +97,14 @@ export function reduce(state: ClientState, action: Action): ClientState {
       if (ack.error.code === CommonErrorCode.Internal) {
         // The server either left us untuned or kept the old frequency; we cannot
         // tell which, so assume nothing and let the user tune again.
-        return { ...state, pendingTune: null, tunedFrequency: null, tuneError: ack.error };
+        // No confirmed frequency: an anomaly we were shown no longer applies.
+        return {
+          ...state,
+          pendingTune: null,
+          tunedFrequency: null,
+          anomaly: null,
+          tuneError: ack.error,
+        };
       }
       // Any other error: the server stayed on the previous frequency. The store
       // re-tunes there; until then point the dial and the target back at it.
@@ -114,6 +124,7 @@ export function reduce(state: ClientState, action: Action): ClientState {
         ...state,
         pendingTune: null,
         tunedFrequency: null,
+        anomaly: null,
         tuneError: { code: ClientErrorCode.Timeout, message: 'Tune timed out' },
       };
 
@@ -189,8 +200,17 @@ export function reduce(state: ClientState, action: Action): ClientState {
 }
 
 function reduceServerEvent(state: ClientState, event: ServerEvent): ClientState {
+  if (event.type === AnomalyEvent.Rumor) {
+    // Global: accepted whatever the frequency. Only the newest one is kept.
+    if (!state.connected || state.rumor?.rumorId === event.payload.rumorId) return state;
+    return { ...state, rumor: event.payload };
+  }
   if (!acceptsFrequency(state, event.payload.frequency)) return state;
   switch (event.type) {
+    case AnomalyEvent.Anomaly:
+      // A late tuner can receive the same anomaly twice (room broadcast + catch-up).
+      if (state.anomaly?.anomalyId === event.payload.anomalyId) return state;
+      return { ...state, anomaly: event.payload };
     case RadioEvent.Listeners:
       return { ...state, listeners: event.payload.count };
     case StoryEvent.Submitted:
