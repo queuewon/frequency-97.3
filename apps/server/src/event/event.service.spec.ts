@@ -198,7 +198,7 @@ describe('EventService', () => {
       );
       expect(rumor).toEqual({
         rumorId: expect.any(String) as string,
-        frequencyHint: expect.stringMatching(/^(▒7\.3|9▒\.3|97\.▒)$/) as string,
+        frequencyHint: expect.stringMatching(/^(9▒\.3|97\.▒)$/) as string,
         message: expect.any(String) as string,
         startedAt: new Date(T0).toISOString(),
         durationMs: 5000,
