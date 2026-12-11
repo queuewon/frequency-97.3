@@ -397,6 +397,43 @@ main이 깐 공통 토대 (2026-12-11):
 
 - (낮음, 9단계 이후) `ui/messages.ts`가 `import type { SubmitBlock } from '../store'`를 갖고 있어 관리자 페이지가 `ANOMALY_NAME`을 가져올 때 store 타입을 간접 참조한다(런타임 코드는 번들에 들어가지 않음). `ANOMALY_NAME`·`formatRemaining`을 store를 모르는 파일로 옮기면 경계가 더 깔끔하다.
 
+### 통합 확인 결과 (2026-12-11)
+
+7단계와 같은 환경(실제 서버 PORT 3999, Redis db15, Mongo `frequency_itest`, `BROADCAST_DURATION_SCALE=0.05`, `EVENT_TIME_SCALE=0.1`, `EVENT_TICK_MS=500`)에 `ADMIN_TOKEN=itest-admin`을 더했다(`lib.ts`가 모든 서버에 넣고 22번만 없이도 띄운다). 스크립트는 `scripts/itest/admin.ts`(22~31)이고 `run.ts`가 등록한다. HTTP는 Node fetch.
+
+| #   | 항목           | 결과         | 근거(측정값)                                                                                                                                                                                                                              |
+| --- | -------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 22  | 보호           | 통과         | 헤더 없음 401, 틀린 토큰 401, 맞는 토큰 200. `ADMIN_TOKEN` 없이 띄운 서버는 헤더가 있든 없든 404. 401·404 본문은 Nest 기본값(`{"message":"Unauthorized","statusCode":401}`)뿐이고 서버 로그에도 토큰 문자열이 없다                        |
+| 23  | 빈 서버        | 통과         | 200(11ms), `frequencies []`, totals 모두 0, `history {ok:true, items:[]}`, events 비어 있고 `rumorCooldownMs null`, tickMs 500, timeScale 0.1                                                                                             |
+| 24  | 청취자         | 통과         | 99.1(3), 88.1(1), tune 안 한 소켓은 안 셈(totals.listeners 4, activeFrequencies 2), 오름차순. 99.1 하나가 끊기고 150ms 뒤 스냅샷에서 2                                                                                                    |
+| 25  | 대기열·송출    | 통과         | 사연 3개 → onAir remainingMs 2242/durationMs 2250, queueLength 2. 400ms 뒤 1832로 줄어듦. 모두 떠난 뒤 송출이 끝나면 95.1이 listeners 0, queueLength 2로 남아 표에 나온다                                                                 |
+| 26  | 이상 현상 상태 | 통과         | active WHISPER remainingMs 883(Redis PTTL 879), 쿨다운 104.4/cursed-104.4 8984(PTTL 8979), rumorCooldownMs 5985(PTTL 5980). 500ms 뒤 쿨다운 8474. 끝난 뒤 active에서 사라지고, 7.5s 안에 cooldowns `[]`·rumor null                        |
+| 27  | 혼자 머문 시간 | 통과         | 91.1 aloneForMs 322 → 1333, ghostAloneThresholdMs 6000, tickMs 500, timeScale 0.1. 두 번째 사람이 들어오면 alone에서 빠짐                                                                                                                 |
+| 28  | 이력           | 통과         | items[0]이 Mongo 최신 문서와 같음(anomalyId, ruleId cursed-104.4, listenerCount 1, rumorSent true, startedAt). 가짜 문서 130개를 넣고 historyLimit 없음 20, 1 → 1, 0·-5·abc → 20, 1000 → 100. 최신순                                      |
+| 29  | Mongo 정지     | 통과         | 4번 모두 200, 1505~1515ms, `history {ok:false, error:'TIMEOUT'}`, 나머지 정상(99.1 청취자 2). 경고 `history read timed out after 1500 ms` 한 줄씩. 복구 후 621ms 만에 ok:true                                                             |
+| 30  | Redis 정지     | 통과(관찰)   | 503까지 **73.1초**(ioredis `maxRetriesPerRequest` 20회 재시도). 경고 `admin snapshot unavailable: Reached the max retries per request limit` 한 줄. 복구 후 5.0초 만에 200                                                                |
+| 31  | 동시성         | 통과         | 소켓 30개가 주파수 6개를 211바퀴 도는 동안 스냅샷 20번 모두 200, 모든 스냅샷에서 totals와 frequencies 합(청취자·대기열·활성 주파수)이 일치. 최대 19ms, 평균 5ms. 멈춘 뒤 청취자 합 30                                                     |
+| 32  | 회귀 1~21      | 통과(재실행) | 첫 실행 94 PASS / 6 FAIL. 8번은 7단계와 같은 관찰 창 문제(`OBS_MS=75000`로 다시 돌리면 2회, 간격 35008ms로 통과). 13·16b·17·18·20은 서버 기동 로그 2ms 뒤 첫 소켓 연결이 `websocket error`로 실패했고, 다섯 항목만 다시 돌리면 27/27 통과 |
+
+개발용 Redis db0의 `event:*` 키는 0개이고 Mongo `frequency` DB에는 손대지 않았다. 29·30·8번 뒤 mongo·redis 컨테이너는 다시 띄웠다(healthy 확인).
+
+예상과 다른 점:
+
+- 22번 첫 실행에서 '헤더 없음'이 200으로 나왔다. 스크립트가 `snap(undefined)`로 기본 인자(맞는 토큰)를 보낸 **스크립트 판정 문제**였고, 헤더 없음을 `null`로 표시하도록 고친 뒤 401이다. 서버 문제 아님.
+- 30번: Redis가 죽으면 503이 73초 뒤에 온다. 관리자 페이지는 응답을 받아야 다음 요청을 잡으므로 그동안 갱신이 멈춘 것처럼 보인다(admin 요청 2번과 같은 내용). **서버 동작 문제**(장애 감지 지연).
+- 32번의 `websocket error`: 서버가 "successfully started"를 찍은 직후(2ms) 연결이 실패한 경우다. 다시 돌리면 통과하고 8단계 변경(REST 라우트)과 관련된 흔적은 없다. **스크립트 쪽 기동 경쟁**으로 보지만 원인은 확정하지 않았다.
+- 31번: totals를 frequencies에서 계산하므로 한 스냅샷 안에서는 항상 맞는다. 다만 SCAN 사이 상태가 바뀌면 스냅샷이 "한 순간"의 값은 아니다(설계상 허용).
+
+### 후속(9단계 후보)
+
+- Redis 장애 감지: 스냅샷의 Redis 읽기에 짧은 타임아웃(예: 1~2초)을 두거나 ioredis `commandTimeout`·`maxRetriesPerRequest`를 검토한다. 지금은 503까지 73초.
+- 503 원인 구분: 컨트롤러가 모든 예외를 503으로 바꾸므로 `buildSnapshot` 버그도 "Redis 불가"로 보인다. Redis 실패만 503, 그 밖은 500 + error 로그로 나누는 것을 검토한다.
+- 계약 주석: `ADMIN_HISTORY_LIMIT_*` 주석은 "[1, MAX]로 자름"인데 실제는 "0 이하·정수 아님 → 기본값 20, MAX 초과 → MAX"다(admin 요청 1번). 계약 주석을 구현에 맞춘다.
+- `clampHistoryLimit`이 `Number()` 기반이라 `0x10`·`1e1`도 정수로 받는다(결과는 항상 1~100이라 해는 없음).
+- 경계 정리: `ui/messages.ts`(`SubmitBlock`), `ui/dom.ts`(`ClientState`)가 store 타입을 import해서 관리자 페이지가 store 타입을 간접 참조한다(타입뿐). 공용 상수·DOM 헬퍼를 store를 모르는 파일로 옮긴다.
+- tune 때 최근 접수 목록·`queueLength` 계약(6단계 요청, 8단계에서 미룸).
+- itest 하네스: 서버 기동 직후 첫 연결 실패(32번)를 줄이려면 `startServer`가 포트 응답(예: `/api/admin/snapshot` 또는 socket 연결)을 확인한 뒤 반환하게 한다. 8번 `OBS_MS` 기본값 75000도 7단계 후보 그대로.
+
 ## 후속 작업
 
 gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병렬로 나눈다. MVP 범위 안에서 처리한다.
