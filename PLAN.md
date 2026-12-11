@@ -516,6 +516,28 @@ main이 깐 공통 토대 (2026-12-11):
 
 메모: 다른 방 이벤트와 같은 `acceptsFrequency`(연결 중 + pendingTune 우선, 없으면 tunedFrequency)로 받는다. 합치기는 순수 함수 `mergeRecentSubmitted`(store/reduce.ts)로 story:submitted도 같이 쓴다(같은 storyId가 두 번 와도 하나). tuneAcked(ok)는 recentSubmitted·queueLength를 건드리지 않으므로 ack 전에 온 스냅샷이 유지된다. submitted가 스냅샷을 앞지르면 queueLength는 잠깐 스냅샷 값(1 작을 수 있음)이 되고 다음 이벤트가 고친다(설계대로).
 
+### 통합 확인 결과
+
+환경: `scripts/itest`(PORT 3999, Redis db15, Mongo `frequency_itest`, BROADCAST_DURATION_SCALE 0.05, EVENT_TIME_SCALE 0.1, EVENT_TICK_MS 500). 새 항목은 `sync.ts`(33~38), `resilience.ts`(39~40)로 나눠 `run.ts`에 등록했고, `lib.ts`의 `Client`가 `story:snapshot`도 기록한다. 개발용 db0과 Mongo `frequency` DB는 건드리지 않았다. 39·40 뒤 redis·mongo는 다시 띄웠다(healthy 확인).
+
+| #   | 항목            | 결과 | 근거                                                                                                                                                                                                                                                                                                                                                                    |
+| --- | --------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 33  | 기동 대기       | 통과 | 기동 직후 소켓 10개 동시 연결 × 5회(2~5회는 재기동) 모두 10/10, 7~11ms                                                                                                                                                                                                                                                                                                  |
+| 34  | 스냅샷 기본     | 통과 | 수신 순서 `radio:listeners → broadcast:onAir → story:snapshot → ack`. recent 2개 최신순. queueLength 1 = 마지막 story:submitted 1 = Redis 대기열 1(첫 사연은 송출 중이라 onair 리스트에 있음)                                                                                                                                                                           |
+| 35  | LIMIT·중복      | 통과 | 5개 제출 → 최신 3개. 가장 새/오래된 clientRequestId 재제출(duplicate:true) 뒤에도 recent 그대로                                                                                                                                                                                                                                                                         |
+| 36  | 다른 주파수     | 통과 | 88.1 tune → 88.1 것 1개만. 빈 92.5 → `recent []`, queueLength 0                                                                                                                                                                                                                                                                                                         |
+| 37  | 재접속          | 통과 | 끊었다 다시 연결 후 재tune → 두 번째 스냅샷이 ack 전에 오고, 끊긴 동안 들어온 사연 포함                                                                                                                                                                                                                                                                                 |
+| 38  | 경쟁            | 통과 | 20회(제출 시점을 0~20ms 앞뒤로 흔듦) 빠진 접수 0. 전달 경로: 이벤트만 11, 스냅샷만 5, 둘 다 4                                                                                                                                                                                                                                                                           |
+| 39  | Redis 빨리 실패 | 통과 | tune 133/2006/2005ms, submit 617/2005/2005ms 모두 INTERNAL(8단계 73초 → 최대 2.0초). 관리자 503 865~2007ms, 본문 `{"message":"Service Unavailable","statusCode":503}`. 프로세스 생존. `Redis connection error` 1줄(30초 창의 WARN/ERROR는 29줄: 실패한 요청마다 gateway error 2줄 + event tick warn). 복구: `Redis connection restored` 1줄, 시작 2.5초 뒤 첫 tune 성공 |
+| 40  | Mongo 빨리 실패 | 통과 | submit 3337/3008/3005ms INTERNAL(30초 → 3초). tune 6~7ms 정상. 관리자 200 + `history {ok:false, error:'TIMEOUT'}`(1513ms). 30초 동안 WARN/ERROR 9줄이지만 MongoServerSelectionError 스택 때문에 로그 전체는 346줄. 복구 526ms 뒤 submit 성공                                                                                                                            |
+| 41  | 회귀 1~31       | 통과 | 첫 실행에서 175 PASS. 8단계 32번에서 나던 기동 직후 `websocket error`(13·16b·17·18·20)가 없다. 8번은 OBS_MS 기본 75000으로 한 번에 통과                                                                                                                                                                                                                                 |
+
+예상과 다른 점:
+
+- 38 첫 실행은 20번 모두 "이벤트만"으로 와서 경쟁 창을 실제로 건드리지 못했다(**스크립트 문제**). 제출 시점을 0~20ms 무작위로 흔들게 고친 뒤 세 경로가 모두 나왔다.
+- 41 실행 인자에 없는 항목 `21`을 넣어 "scenario threw" FAIL 1건이 찍혔다(**스크립트 실행 실수**, 항목 21은 없다. 7단계 회귀 묶음 이름).
+- 40: Mongo 실패 로그가 줄 수로는 적지만 오류 객체 전체(TopologyDescription)를 찍어 양이 많다(**서버 로그 형식 문제**, resilience '요청:' broadcast 항목과 같은 성격). 8번 회귀에서 completeAir 실패 재시도 간격은 약 8초(3초 실패 + 5초 대기).
+
 ## 후속 작업
 
 gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병렬로 나눈다. MVP 범위 안에서 처리한다.

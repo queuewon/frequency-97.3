@@ -5,7 +5,9 @@
 //   pnpm build                            # runs apps/server/dist/main.js and imports contracts dist
 //   cd scripts/itest && npm install       # standalone package, outside the pnpm workspace
 //
-// Usage: node run.ts <item...>   e.g. node run.ts 1 2 3   (default: all items, 1-10, 11-20, 22-31)
+// Usage: node run.ts <item...>   e.g. node run.ts 1 2 3   (default: all items, 1-10, 11-20, 22-31, 33-40)
+// Items 33-38 (stage 9, sync.ts): startup wait and story:snapshot. Items 39-40 (resilience.ts)
+// stop redis / mongo for 30 s each (fail-fast timings) and always start them again.
 // Items 11-20 (anomalies, event.ts) run with EVENT_TIME_SCALE=0.1 and EVENT_TICK_MS=500
 // (set for every item); 16b overrides EVENT_TIME_SCALE=1. Item 17 stops mongo like item 8.
 // Items 22-31 (admin API, admin.ts) use ADMIN_TOKEN=itest-admin, which lib.ts sets for every
@@ -43,6 +45,8 @@ import {
 } from './lib.ts';
 import { adminItems } from './admin.ts';
 import { eventItems } from './event.ts';
+import { resilienceItems } from './resilience.ts';
+import { syncItems } from './sync.ts';
 
 const F = 97.3;
 const FK = '97.3';
@@ -722,6 +726,8 @@ const items: Record<string, () => Promise<void>> = {
   '10': item10,
   ...eventItems,
   ...adminItems,
+  ...syncItems,
+  ...resilienceItems,
 };
 
 const selected = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(items);

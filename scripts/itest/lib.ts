@@ -20,13 +20,21 @@ import {
   type RadioTuneAck,
   type RumorPayload,
   type ServerToClientEvents,
+  type StorySnapshotPayload,
   type StorySubmitAck,
   type StorySubmitPayload,
   type StorySubmittedPayload,
 } from '../../packages/contracts/dist/index.js';
 
 export { AnomalyEvent, BroadcastEvent, RadioEvent, StoryEvent, ObjectId };
-export type { AnomalyPayload, BroadcastOnAirPayload, BroadcastEndedPayload, RumorPayload };
+export type {
+  AnomalyPayload,
+  BroadcastOnAirPayload,
+  BroadcastEndedPayload,
+  RumorPayload,
+  StorySnapshotPayload,
+  StorySubmittedPayload,
+};
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..', '..');
@@ -300,6 +308,7 @@ export class Client {
     this.socket.on(BroadcastEvent.OnAir, record(BroadcastEvent.OnAir));
     this.socket.on(BroadcastEvent.Ended, record(BroadcastEvent.Ended));
     this.socket.on(StoryEvent.Submitted, record(StoryEvent.Submitted));
+    this.socket.on(StoryEvent.Snapshot, record(StoryEvent.Snapshot));
     this.socket.on(RadioEvent.Listeners, record(RadioEvent.Listeners));
     this.socket.on(AnomalyEvent.Anomaly, record(AnomalyEvent.Anomaly));
     this.socket.on(AnomalyEvent.Rumor, record(AnomalyEvent.Rumor));
@@ -346,6 +355,9 @@ export class Client {
   }
   submitteds() {
     return this.of<StorySubmittedPayload>(StoryEvent.Submitted);
+  }
+  snapshots() {
+    return this.of<StorySnapshotPayload>(StoryEvent.Snapshot);
   }
   listeners() {
     return this.of<RadioListenersPayload>(RadioEvent.Listeners);
