@@ -116,12 +116,21 @@ export function compose(...args: string[]): string {
 // ---- Server process ----
 let server: ChildProcess | null = null;
 
+// startServer returns only once the server really accepts Socket.IO clients.
+// The "successfully started" log alone was not enough: stage 8 item 32 saw
+// first connections fail 2 ms after it. Deadline for log + first connect.
+export const START_DEADLINE_MS = 15000;
+const START_PROBE_INTERVAL_MS = 100;
+const START_LOG_TAIL_LINES = 20;
+
 export async function startServer(
   label = 'start',
   // A value of undefined removes that variable (e.g. { ADMIN_TOKEN: undefined }).
   envOverride: Record<string, string | undefined> = {},
 ): Promise<number> {
   if (server) throw new Error('server already running');
+  const begin = now();
+  const deadline = begin + START_DEADLINE_MS;
   appendFileSync(LOG_FILE, `\n--- server ${label} @ ${new Date().toISOString()} ---\n`);
   const env: Record<string, string | undefined> = {
     ...process.env,
@@ -142,39 +151,105 @@ export async function startServer(
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server = child;
+  // Last lines of this server's output, for the failure message.
+  const tail: string[] = [];
   let buffer = '';
-  const started = new Promise<void>((resolve, reject) => {
+  const started = new Promise<void>((resolve) => {
     const onData = (chunk: Buffer) => {
       const text = chunk.toString();
       const stamp = new Date().toISOString();
-      appendFileSync(
-        LOG_FILE,
-        text
-          .split('\n')
-          .filter((l) => l.length > 0)
-          .map((l) => `${stamp} | ${l}\n`)
-          .join(''),
-      );
+      const lines = text.split('\n').filter((l) => l.length > 0);
+      appendFileSync(LOG_FILE, lines.map((l) => `${stamp} | ${l}\n`).join(''));
+      tail.push(...lines);
+      tail.splice(0, Math.max(0, tail.length - START_LOG_TAIL_LINES));
       buffer += text;
       if (buffer.includes('successfully started')) resolve();
     };
     child.stdout!.on('data', onData);
     child.stderr!.on('data', onData);
+  });
+  const exited = new Promise<never>((_, reject) => {
     child.once('exit', (code, signal) => {
       appendFileSync(LOG_FILE, `--- server exited code=${code} signal=${signal} ---\n`);
       if (server === child) server = null;
       reject(new Error(`server exited early (${code}/${signal})`));
     });
   });
-  started.catch(() => {});
-  await Promise.race([
-    started,
-    sleep(20000).then(() => {
-      throw new Error('server start timeout');
-    }),
-  ]);
-  log(`server started pid=${child.pid}`);
-  return child.pid!;
+  exited.catch(() => {});
+
+  try {
+    await untilDeadline(Promise.race([started, exited]), deadline, 'no "successfully started" log');
+    const logMs = now() - begin;
+    await untilDeadline(waitForSocketConnect(deadline, exited), deadline, 'no Socket.IO connect');
+    log(`server started pid=${child.pid} (log ${logMs} ms, first connect ${now() - begin} ms)`);
+    return child.pid!;
+  } catch (err) {
+    await stopChild(child);
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `server ${label} not ready within ${START_DEADLINE_MS} ms: ${reason}\n` +
+        `--- last ${tail.length} server log lines ---\n${tail.join('\n')}`,
+    );
+  }
+}
+
+// Rejects with `what` once the deadline passes (the timer is always cleared).
+async function untilDeadline<T>(promise: Promise<T>, deadline: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timeout: ${what}`)), Math.max(0, deadline - now()));
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Connects probe sockets until one gets 'connect', retrying every
+// START_PROBE_INTERVAL_MS. Every probe socket is closed whatever happens.
+// Rejects if the server exits; the caller enforces the deadline.
+async function waitForSocketConnect(deadline: number, exited: Promise<never>): Promise<void> {
+  for (;;) {
+    const remaining = deadline - now();
+    if (remaining <= 0) throw new Error('timeout: no Socket.IO connect');
+    if (await Promise.race([probeSocket(Math.min(remaining, 2000)), exited])) return;
+    await sleep(START_PROBE_INTERVAL_MS);
+  }
+}
+
+// One connection attempt: true on 'connect', false on 'connect_error' or after
+// timeoutMs. The socket is closed in every case. It never tunes, so the
+// server's disconnect cleanup has nothing to remove.
+function probeSocket(timeoutMs: number): Promise<boolean> {
+  const socket = io(`http://localhost:${PORT}`, {
+    transports: ['websocket'],
+    reconnection: false,
+    forceNew: true,
+    timeout: timeoutMs,
+  });
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    function finish(ok: boolean) {
+      clearTimeout(timer);
+      socket.removeAllListeners();
+      socket.close();
+      resolve(ok);
+    }
+    socket.once('connect', () => finish(true));
+    socket.once('connect_error', () => finish(false));
+  });
+}
+
+// Kills a server that failed to start (SIGKILL: it may be stuck in bootstrap)
+// and waits for it to exit.
+async function stopChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    const gone = new Promise<void>((r) => child.once('exit', () => r()));
+    child.kill('SIGKILL');
+    await gone;
+  }
+  if (server === child) server = null;
 }
 
 export async function killServer(signal: NodeJS.Signals = 'SIGTERM'): Promise<void> {
