@@ -1,4 +1,5 @@
 // Pure functions of the event module: no IO, no clock (now is passed in).
+import { formatFrequency } from '@frequency/contracts';
 import type { AnomalyRule } from './event.rules';
 
 // Facts about one frequency at one moment, gathered by EventService.
@@ -15,6 +16,20 @@ export interface MatchContext {
   now: Date;
 }
 
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+const MASK_CHAR = '▒';
+
+// FNV-1a (32-bit) over the UTF-16 units: deterministic across processes, so
+// the same id always gives the same choice on every server and in tests.
+function hashString(value: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash;
+}
+
 // Rules whose conditions all hold for ctx, in table order (= priority).
 // Only the rule's aloneForMs condition is multiplied by scale here; scaling
 // durationMs/cooldownMs is the caller's job. Returns the original rule
@@ -24,57 +39,71 @@ export function matchRules(
   ctx: MatchContext,
   scale: number,
 ): AnomalyRule[] {
-  void rules;
-  void ctx;
-  void scale;
-  throw new Error('not implemented');
+  return rules.filter((rule) => ruleMatches(rule, ctx, scale));
+}
+
+function ruleMatches(rule: AnomalyRule, ctx: MatchContext, scale: number): boolean {
+  if (
+    rule.frequency !== undefined &&
+    formatFrequency(rule.frequency) !== formatFrequency(ctx.frequency)
+  ) {
+    return false;
+  }
+  if (ctx.listenerCount < rule.minListeners) return false;
+  if (rule.aloneForMs !== undefined) {
+    if (ctx.listenerCount !== 1 || ctx.aloneForMs === null) return false;
+    if (ctx.aloneForMs < rule.aloneForMs * scale) return false;
+  }
+  if (rule.requiresReversalTarget) {
+    if (ctx.onAirStoryId === null || !isReversalTarget(ctx.onAirStoryId)) return false;
+  }
+  if (rule.kstHours !== undefined) {
+    const [from, toExclusive] = rule.kstHours;
+    if (!isWithinKstHours(ctx.now, from, toExclusive)) return false;
+  }
+  return true;
 }
 
 // true when now's hour in KST (UTC+9, no DST) is in [fromHour, toHourExclusive).
+// Computed from the epoch time, never from the server's local time zone.
 export function isWithinKstHours(now: Date, fromHour: number, toHourExclusive: number): boolean {
-  void now;
-  void fromHour;
-  void toHourExclusive;
-  throw new Error('not implemented');
+  const hour = new Date(now.getTime() + KST_OFFSET_MS).getUTCHours();
+  return hour >= fromHour && hour < toHourExclusive;
 }
 
 // true for about one story in five: a deterministic hash of storyId % 5 === 0,
 // so tests can pick ids that are (or are not) targets.
 export function isReversalTarget(storyId: string): boolean {
-  void storyId;
-  throw new Error('not implemented');
+  return hashString(storyId) % 5 === 0;
 }
 
 // A line chosen deterministically from id: the same id always gives the same
 // line. lines must be non-empty (throws otherwise).
 export function pickLine(lines: readonly string[], id: string): string {
-  void lines;
-  void id;
-  throw new Error('not implemented');
+  if (lines.length === 0) throw new Error('pickLine: lines must not be empty');
+  return lines[hashString(id) % lines.length];
 }
 
 // formatFrequency(frequency) with exactly one digit replaced by ▒; the dot is
 // kept (e.g. 97.3 -> "9▒.3"). Which digit is chosen deterministically from
 // rumorId. The exact frequency must not be recoverable from the result alone.
 export function maskFrequency(frequency: number, rumorId: string): string {
-  void frequency;
-  void rumorId;
-  throw new Error('not implemented');
+  const chars = [...formatFrequency(frequency)];
+  const digitIndexes = chars.flatMap((char, index) => (/[0-9]/.test(char) ? [index] : []));
+  chars[digitIndexes[hashString(rumorId) % digitIndexes.length]] = MASK_CHAR;
+  return chars.join('');
 }
 
 // event:active:<formatFrequency(f)>: JSON AnomalyPayload of the anomaly in
 // progress on that frequency, PX = its durationMs. At most one per frequency.
 export function activeKey(frequency: number): string {
-  void frequency;
-  throw new Error('not implemented');
+  return `event:active:${formatFrequency(frequency)}`;
 }
 
 // event:cooldown:<formatFrequency(f)>:<ruleId>: set NX with PX = the rule's
 // scaled cooldown when the rule fires on that frequency.
 export function cooldownKey(frequency: number, ruleId: string): string {
-  void frequency;
-  void ruleId;
-  throw new Error('not implemented');
+  return `event:cooldown:${formatFrequency(frequency)}:${ruleId}`;
 }
 
 // Global rumor cooldown (SET NX PX = RUMOR_COOLDOWN_MS × scale).
@@ -84,6 +113,13 @@ export const RUMOR_COOLDOWN_KEY = 'event:rumor:cooldown';
 // EVENT_TIME_SCALE from the environment, same rule as BROADCAST_DURATION_SCALE:
 // a positive finite number, or 1 when missing, blank, not a number, zero or negative.
 export function parseTimeScale(raw: string | undefined): number {
-  void raw;
-  throw new Error('not implemented');
+  if (raw === undefined || raw.trim() === '') return 1;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+// A base duration multiplied by scale, as a whole number of milliseconds of at
+// least 1 (Redis PX and the payload's durationMs must be positive integers).
+export function scaleMs(baseMs: number, scale: number): number {
+  return Math.max(1, Math.round(baseMs * scale));
 }
