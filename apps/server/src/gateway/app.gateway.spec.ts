@@ -12,6 +12,7 @@ import {
   type RumorPayload,
   StoryErrorCode,
   StoryEvent,
+  type StorySnapshotPayload,
   type StorySubmittedPayload,
 } from '@frequency/contracts';
 import type { Socket } from 'socket.io';
@@ -79,6 +80,21 @@ const tuned = (frequency: number, previousFrequency: number | null = null): Tune
   previousFrequency,
 });
 
+// What the story mock returns for every tune unless a test overrides it.
+const snapshotFor = (frequency: number): StorySnapshotPayload => ({
+  frequency,
+  queueLength: 1,
+  recent: [
+    {
+      storyId: 'story-9',
+      frequency,
+      nickname: null,
+      queueLength: 1,
+      submittedAt: '2026-12-10T00:00:09.000Z',
+    },
+  ],
+});
+
 describe('AppGateway', () => {
   let gateway: AppGateway;
   let emitted: Emitted[];
@@ -96,6 +112,10 @@ describe('AppGateway', () => {
   };
   const story = {
     submit: jest.fn<ReturnType<StoryService['submit']>, Parameters<StoryService['submit']>>(),
+    getSnapshot: jest.fn<
+      ReturnType<StoryService['getSnapshot']>,
+      Parameters<StoryService['getSnapshot']>
+    >(),
   };
   const unsubscribe = jest.fn<void, []>();
   const broadcast = {
@@ -120,6 +140,7 @@ describe('AppGateway', () => {
     broadcast.subscribe.mockReturnValue(unsubscribe);
     event.getActive.mockResolvedValue(null);
     event.subscribe.mockReturnValue(unsubscribeEvent);
+    story.getSnapshot.mockImplementation((frequency) => Promise.resolve(snapshotFor(frequency)));
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -622,7 +643,7 @@ describe('AppGateway', () => {
       expect(warn).toHaveBeenCalledTimes(1);
     });
 
-    it('kicks after a successful tune and sends nothing when nothing is on air', async () => {
+    it('kicks after a successful tune and sends no onAir when nothing is on air', async () => {
       const socket = createFakeSocket();
       radio.tune.mockResolvedValue(tuned(97.3, 101.1));
 
@@ -631,7 +652,8 @@ describe('AppGateway', () => {
       expect(broadcast.getCurrent).toHaveBeenCalledWith(97.3);
       expect(broadcast.kick).toHaveBeenCalledWith(97.3);
       expect(broadcast.kick).toHaveBeenCalledTimes(1);
-      expect(socket.emit).not.toHaveBeenCalled();
+      // Only the story snapshot, which every successful tune gets.
+      expect(socket.emit.mock.calls).toEqual([[StoryEvent.Snapshot, snapshotFor(97.3)]]);
     });
 
     it('sends the on-air story only to the tuning socket', async () => {
@@ -780,6 +802,7 @@ describe('AppGateway', () => {
       expect(socket.emit.mock.calls).toEqual([
         [BroadcastEvent.OnAir, onAir],
         [AnomalyEvent.Anomaly, anomaly],
+        [StoryEvent.Snapshot, snapshotFor(97.3)],
       ]);
       expect(emitted.map((e) => e.event)).toEqual([RadioEvent.Listeners]);
     });
@@ -791,7 +814,7 @@ describe('AppGateway', () => {
       await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
 
       expect(event.getActive).toHaveBeenCalledWith(97.3);
-      expect(socket.emit).not.toHaveBeenCalled();
+      expect(socket.emit.mock.calls).toEqual([[StoryEvent.Snapshot, snapshotFor(97.3)]]);
     });
 
     it('still acks ok when getActive fails', async () => {
@@ -803,7 +826,7 @@ describe('AppGateway', () => {
       const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
 
       expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
-      expect(socket.emit).not.toHaveBeenCalled();
+      expect(socket.emit.mock.calls).toEqual([[StoryEvent.Snapshot, snapshotFor(97.3)]]);
       expect(warn).toHaveBeenCalledTimes(1);
     });
 
@@ -838,6 +861,148 @@ describe('AppGateway', () => {
       gateway.onModuleDestroy();
 
       expect(unsubscribeEvent).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('story snapshot on tune', () => {
+    const anomaly = { anomalyId: 'anomaly-1', frequency: 97.3 } as AnomalyPayload;
+
+    it('sends the snapshot of the new frequency only to the tuning socket', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3, 101.1));
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(story.getSnapshot).toHaveBeenCalledTimes(1);
+      expect(story.getSnapshot).toHaveBeenCalledWith(97.3);
+      expect(socket.emit.mock.calls).toEqual([[StoryEvent.Snapshot, snapshotFor(97.3)]]);
+      // No room or global broadcast of the snapshot.
+      expect(emitted.map((e) => e.event)).toEqual([RadioEvent.Listeners, RadioEvent.Listeners]);
+      // Read after the socket joined the room.
+      expect(story.getSnapshot.mock.invocationCallOrder[0]).toBeGreaterThan(
+        socket.join.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('uses the frequency from the radio ack, not the requested one', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+
+      await gateway.handleTune(asSocket(socket), { frequency: 97.30000000001 });
+
+      expect(story.getSnapshot).toHaveBeenCalledWith(97.3);
+    });
+
+    it('sends it again on a same-frequency re-tune (reconnect)', async () => {
+      radio.tune.mockResolvedValueOnce(tuned(97.3)).mockResolvedValueOnce(tuned(97.3, 97.3));
+      const first = createFakeSocket('a');
+      const second = createFakeSocket('b');
+
+      await gateway.handleTune(asSocket(first), { frequency: 97.3 });
+      await gateway.handleTune(asSocket(second), { frequency: 97.3 });
+
+      expect(first.emit.mock.calls).toEqual([[StoryEvent.Snapshot, snapshotFor(97.3)]]);
+      expect(second.emit.mock.calls).toEqual([[StoryEvent.Snapshot, snapshotFor(97.3)]]);
+    });
+
+    it('is sent after event:anomaly and before the ack', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      const active = deferred<AnomalyPayload | null>();
+      event.getActive.mockReturnValue(active.promise);
+      const snapshot = deferred<StorySnapshotPayload>();
+      story.getSnapshot.mockReturnValue(snapshot.promise);
+
+      let acked = false;
+      const pending = gateway.handleTune(asSocket(socket), { frequency: 97.3 }).then((ack) => {
+        acked = true;
+        return ack;
+      });
+      await flush();
+      // Not read until the anomaly step has finished.
+      expect(story.getSnapshot).not.toHaveBeenCalled();
+
+      active.resolve(anomaly);
+      await flush();
+      expect(story.getSnapshot).toHaveBeenCalledWith(97.3);
+      expect(socket.emit.mock.calls).toEqual([[AnomalyEvent.Anomaly, anomaly]]);
+      expect(acked).toBe(false);
+
+      snapshot.resolve(snapshotFor(97.3));
+      const ack = await pending;
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(socket.emit.mock.calls).toEqual([
+        [AnomalyEvent.Anomaly, anomaly],
+        [StoryEvent.Snapshot, snapshotFor(97.3)],
+      ]);
+    });
+
+    it('still acks ok with one warning when getSnapshot fails', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      story.getSnapshot.mockRejectedValue(new Error('redis down'));
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(socket.emit).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(radio.leave).not.toHaveBeenCalled();
+    });
+
+    it('still acks ok with one warning when the socket emit throws', async () => {
+      const socket = createFakeSocket();
+      radio.tune.mockResolvedValue(tuned(97.3));
+      socket.emit.mockImplementation(() => {
+        throw new Error('socket closed');
+      });
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      const ack = await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(ack).toEqual({ ok: true, data: { frequency: 97.3 } });
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not read when the tune is rejected or the room move fails', async () => {
+      radio.tune.mockResolvedValueOnce({
+        ack: {
+          ok: false,
+          error: { code: RadioErrorCode.FrequencyOutOfRange, message: 'out of range' },
+        },
+        previousFrequency: null,
+      });
+      await gateway.handleTune(asSocket(createFakeSocket('a')), { frequency: 200 });
+
+      const socket = createFakeSocket('b');
+      radio.tune.mockResolvedValueOnce(tuned(97.3));
+      radio.leave.mockResolvedValue(97.3);
+      socket.join.mockRejectedValueOnce(new Error('adapter down'));
+      await gateway.handleTune(asSocket(socket), { frequency: 97.3 });
+
+      expect(story.getSnapshot).not.toHaveBeenCalled();
+      expect(socket.emit).not.toHaveBeenCalled();
+    });
+
+    it('is not sent on story:submit or disconnect', async () => {
+      radio.getFrequency.mockResolvedValue(97.3);
+      story.submit.mockResolvedValue({
+        ack: {
+          ok: true,
+          data: { storyId: 's1', frequency: 97.3, queuePosition: 1, duplicate: false },
+        },
+        submitted: null,
+      });
+      radio.leave.mockResolvedValue(null);
+      const socket = createFakeSocket();
+
+      await gateway.handleSubmit(asSocket(socket), { clientRequestId: 'r', content: 'hi' });
+      await gateway.handleDisconnect(asSocket(socket));
+
+      expect(story.getSnapshot).not.toHaveBeenCalled();
     });
   });
 });

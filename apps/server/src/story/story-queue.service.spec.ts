@@ -1,4 +1,5 @@
 import { Test } from '@nestjs/testing';
+import { STORY_RECENT_LIMIT } from '@frequency/contracts';
 import { REDIS_CLIENT } from '../infra/redis';
 import { StoryQueueService } from './story-queue.service';
 
@@ -10,6 +11,7 @@ describe('StoryQueueService', () => {
     eval: jest.fn(),
     scan: jest.fn(),
     llen: jest.fn(),
+    multi: jest.fn(),
   };
   let queue: StoryQueueService;
 
@@ -151,5 +153,119 @@ describe('StoryQueueService', () => {
     redis.llen.mockResolvedValue(2);
     await expect(queue.queueLength(97.3)).resolves.toBe(2);
     expect(redis.llen).toHaveBeenCalledWith('story:queue:97.3');
+  });
+
+  describe('recent list', () => {
+    // In-memory model of a MULTI over Redis lists: commands are queued and run
+    // on exec(), which resolves with [error, reply] pairs like ioredis.
+    let lists: Record<string, string[]>;
+    let failCommand: string | null;
+    const commandLog: unknown[][] = [];
+
+    function fakeMulti() {
+      const queued: [string, () => unknown][] = [];
+      const multi = {
+        lpush: (key: string, value: string) => {
+          commandLog.push(['lpush', key, value]);
+          queued.push(['lpush', () => (lists[key] = [value, ...(lists[key] ?? [])]).length]);
+          return multi;
+        },
+        ltrim: (key: string, start: number, stop: number) => {
+          commandLog.push(['ltrim', key, start, stop]);
+          queued.push([
+            'ltrim',
+            () => {
+              lists[key] = (lists[key] ?? []).slice(start, stop + 1);
+              return 'OK';
+            },
+          ]);
+          return multi;
+        },
+        llen: (key: string) => {
+          commandLog.push(['llen', key]);
+          queued.push(['llen', () => (lists[key] ?? []).length]);
+          return multi;
+        },
+        lrange: (key: string, start: number, stop: number) => {
+          commandLog.push(['lrange', key, start, stop]);
+          queued.push(['lrange', () => (lists[key] ?? []).slice(start, stop + 1)]);
+          return multi;
+        },
+        exec: () =>
+          Promise.resolve(
+            queued.map(([name, run]) =>
+              name === failCommand ? [new Error(`${name} failed`), null] : [null, run()],
+            ),
+          ),
+      };
+      return multi;
+    }
+
+    beforeEach(() => {
+      lists = {};
+      failCommand = null;
+      commandLog.length = 0;
+      redis.multi.mockImplementation(fakeMulti);
+    });
+
+    it('pushRecent LPUSHes then LTRIMs to the limit in one MULTI', async () => {
+      await queue.pushRecent(97.3, '{"storyId":"s1"}');
+
+      expect(redis.multi).toHaveBeenCalledTimes(1);
+      expect(commandLog).toEqual([
+        ['lpush', 'story:recent:97.3', '{"storyId":"s1"}'],
+        ['ltrim', 'story:recent:97.3', 0, STORY_RECENT_LIMIT - 1],
+      ]);
+      expect(lists['story:recent:97.3']).toEqual(['{"storyId":"s1"}']);
+    });
+
+    it('keeps only the newest STORY_RECENT_LIMIT entries, newest first', async () => {
+      const total = STORY_RECENT_LIMIT + 2;
+      for (let i = 1; i <= total; i += 1) await queue.pushRecent(97.3, `e${i}`);
+
+      const expected = Array.from({ length: STORY_RECENT_LIMIT }, (_, i) => `e${total - i}`);
+      expect(lists['story:recent:97.3']).toEqual(expected);
+    });
+
+    it('pushRecent throws when a command in the MULTI fails', async () => {
+      failCommand = 'lpush';
+      await expect(queue.pushRecent(97.3, 'e1')).rejects.toThrow('lpush failed');
+    });
+
+    it('pushRecent throws when the MULTI is aborted', async () => {
+      redis.multi.mockImplementation(() => {
+        const multi = { lpush: () => multi, ltrim: () => multi, exec: () => Promise.resolve(null) };
+        return multi;
+      });
+      await expect(queue.pushRecent(97.3, 'e1')).rejects.toThrow('aborted');
+    });
+
+    it('readSnapshot reads LLEN of the queue and the recent range in one MULTI', async () => {
+      lists['story:queue:97.3'] = ['a', 'b'];
+      lists['story:recent:97.3'] = ['e3', 'e2', 'e1'];
+
+      await expect(queue.readSnapshot(97.3)).resolves.toEqual({
+        queueLength: 2,
+        recent: ['e3', 'e2', 'e1'],
+      });
+      expect(redis.multi).toHaveBeenCalledTimes(1);
+      expect(commandLog).toEqual([
+        ['llen', 'story:queue:97.3'],
+        ['lrange', 'story:recent:97.3', 0, STORY_RECENT_LIMIT - 1],
+      ]);
+    });
+
+    it('readSnapshot returns 0 and [] for a frequency with no keys', async () => {
+      await expect(queue.readSnapshot(100)).resolves.toEqual({ queueLength: 0, recent: [] });
+      expect(commandLog).toEqual([
+        ['llen', 'story:queue:100.0'],
+        ['lrange', 'story:recent:100.0', 0, STORY_RECENT_LIMIT - 1],
+      ]);
+    });
+
+    it('readSnapshot throws when a command in the MULTI fails', async () => {
+      failCommand = 'lrange';
+      await expect(queue.readSnapshot(97.3)).rejects.toThrow('lrange failed');
+    });
   });
 });

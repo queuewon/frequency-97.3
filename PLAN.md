@@ -490,9 +490,23 @@ main이 깐 공통 토대 (2026-12-11):
 
 ### sync (서버)
 
-- [ ] 제출 성공 시 story:recent:<freq>에 LPUSH+LTRIM(최대 STORY_RECENT_LIMIT), 중복 제출은 넣지 않음, 실패해도 제출은 성공
-- [ ] getSnapshot
-- [ ] gateway tune: anomaly 다음, ack 전에 story:snapshot을 그 소켓에만(best effort)
+- [x] 제출 성공 시 story:recent:<freq>에 LPUSH+LTRIM(최대 STORY_RECENT_LIMIT), 중복 제출은 넣지 않음, 실패해도 제출은 성공
+  - 키는 `story.domain.ts`의 `storyRecentKey`(`formatFrequency`). 값은 방송하는 `story:submitted` 페이로드의 JSON 그대로.
+  - `StoryQueueService.pushRecent`가 `MULTI LPUSH + LTRIM 0 (LIMIT-1)`을 한 번에 보낸다. MULTI 안의 명령 오류도 throw로 바꾼다(`execMulti`).
+  - 순서: Mongo insert 성공 → recent 쓰기(await) → `submit` 반환 → gateway가 `story:submitted` 방송. recent를 방송보다 먼저 쓰므로, 방송 뒤에 room에 들어온 소켓의 스냅샷(room 입장 뒤에 읽음)에는 그 사연이 이미 있다. 둘 다 받는 소켓은 클라이언트가 storyId로 합친다. 대가는 제출 ack·방송이 Redis 왕복 한 번만큼 늦어지는 것.
+  - 중복 응답(같은 clientRequestId, 동시 insert 경쟁에서 진 쪽 포함)과 insert 실패는 쓰지 않는다. 쓰기 실패는 warn 한 줄, 제출은 성공.
+  - TTL과 기동 정리는 두지 않았다. 최대 3개라 크기가 고정이고, 재기동(C3) 뒤에도 최근 접수가 남아 있어야 하기 때문이다.
+- [x] getSnapshot
+  - `StoryQueueService.readSnapshot`이 `MULTI LLEN story:queue:<freq> + LRANGE story:recent:<freq> 0 (LIMIT-1)`을 한 번의 왕복으로 읽는다. queueLength는 대기열만 센다(송출 중인 사연 제외, story:submitted와 같은 의미).
+  - 파싱(`parseRecentEntry`, 모든 필드 검사)에 실패한 항목은 건너뛴다. Redis 오류는 throw.
+- [x] gateway tune: anomaly 다음, ack 전에 story:snapshot을 그 소켓에만(best effort)
+  - `trySendStorySnapshot`: `getSnapshot(ack의 frequency)` → `client.emit`. 읽기·emit 실패는 warn, ack는 ok. 같은 주파수 재tune(재접속)에도 보낸다. tune 실패(검증 거절, room 이동 실패)면 읽지 않는다.
+  - 소켓에 가는 순서: radio:listeners, broadcast:onAir, event:anomaly, story:snapshot, ack. `tune()` 위 주석도 갱신했다.
+- [x] 단위 테스트: `story.domain.spec.ts`(키, 파싱), `story-queue.service.spec.ts`(메모리 리스트 모델로 MULTI·LIMIT 자르기), `story.service.spec.ts`(recent 쓰기 순서·중복 제외·실패해도 성공, getSnapshot), `app.gateway.spec.ts`(그 소켓에만, anomaly 다음·ack 전, 실패해도 ack ok)
+
+요청: 없음
+
+- (sync-client 참고) 스냅샷의 `recent` 항목과 직후의 `story:submitted`가 같은 storyId로 겹칠 수 있다(위 순서 때문에 의도된 것). storyId로 합치면 된다.
 
 ### sync-client
 

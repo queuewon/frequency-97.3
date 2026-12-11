@@ -15,6 +15,7 @@ import {
   frequencyFromQueueKey,
   isDuplicateKeyError,
   ORPHAN_GRACE_MS,
+  parseRecentEntry,
   PENDING_RETRY_AFTER_MS,
   type StoredStory,
   toOnAirStory,
@@ -40,6 +41,14 @@ export class StoryService {
   // gateway), never from the client. submitted is the story:submitted broadcast
   // payload, present only when a new story entered the queue (null on duplicate
   // or validation failure). Infrastructure errors (Mongo/Redis) are thrown.
+  //
+  // A new story is also recorded in story:recent:<freq> (for story:snapshot)
+  // after the insert and before this returns, i.e. before the gateway
+  // broadcasts story:submitted. So a socket that joins the room too late for
+  // that broadcast reads a snapshot that already contains the story; one that
+  // gets both is fine because the client merges the snapshot by storyId.
+  // That write is best effort: a failure is a warning and the submit still
+  // succeeds (only late joiners miss the story in their recent list).
   async submit(frequency: number, payload: StorySubmitPayload): Promise<SubmitOutcome> {
     const validation = validateStorySubmission(payload);
     if (!validation.ok) {
@@ -83,10 +92,17 @@ export class StoryService {
       throw err;
     }
 
-    return {
-      ack: { ok: true, data: toSubmitResult(story, false) },
-      submitted: toSubmittedPayload(story),
-    };
+    const submitted = toSubmittedPayload(story);
+    await this.tryRecordRecent(submitted);
+    return { ack: { ok: true, data: toSubmitResult(story, false) }, submitted };
+  }
+
+  private async tryRecordRecent(submitted: StorySubmittedPayload): Promise<void> {
+    try {
+      await this.queue.pushRecent(submitted.frequency, JSON.stringify(submitted));
+    } catch (err) {
+      this.logger.warn(`recent list write for story ${submitted.storyId} failed: ${String(err)}`);
+    }
   }
 
   // ---- On-air delivery (at-least-once) ----------------------------------
@@ -216,9 +232,18 @@ export class StoryService {
   // newest first, at most STORY_RECENT_LIMIT, read from Redis (not Mongo, so a
   // Mongo outage does not slow tune). Throws on Redis errors; the caller
   // treats the snapshot as best effort.
-  // eslint-disable-next-line @typescript-eslint/require-await
+  // Both values are read in one MULTI round trip. Entries that do not parse
+  // as a story:submitted payload are skipped (so recent may hold fewer than
+  // the stored entries).
   async getSnapshot(frequency: number): Promise<StorySnapshotPayload> {
-    throw new Error(`getSnapshot(${frequency}): not implemented`);
+    const { queueLength, recent } = await this.queue.readSnapshot(frequency);
+    return {
+      frequency,
+      queueLength,
+      recent: recent
+        .map((raw) => parseRecentEntry(raw))
+        .filter((entry): entry is StorySubmittedPayload => entry !== null),
+    };
   }
 
   // Discard an id that can never air: warn, then take it out of the in-flight list.

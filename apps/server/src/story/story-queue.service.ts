@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { STORY_RECENT_LIMIT } from '@frequency/contracts';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../infra/redis';
 import {
@@ -6,6 +7,7 @@ import {
   STORY_QUEUE_KEY_PATTERN,
   storyOnAirKey,
   storyQueueKey,
+  storyRecentKey,
 } from './story.domain';
 
 // SCAN batch hint for startup recovery and the admin queue listing.
@@ -24,6 +26,8 @@ return redis.call('LPUSH', KEYS[2], ARGV[1])
 // Per-frequency story lists in Redis. Every key comes from story.domain.ts:
 // - story:queue:<freq>: FIFO of queued ids (RPUSH tail, claimed from the head).
 // - story:onair:<freq>: in-flight ids, claimed but not yet marked aired.
+// - story:recent:<freq>: last STORY_RECENT_LIMIT story:submitted payloads
+//   (JSON strings), newest first.
 // All methods throw Redis errors.
 @Injectable()
 export class StoryQueueService {
@@ -103,6 +107,32 @@ export class StoryQueueService {
     return this.redis.llen(storyQueueKey(frequency));
   }
 
+  // Record a newly submitted story's story:submitted payload (JSON) at the
+  // head of the recent list and trim it to STORY_RECENT_LIMIT, in one MULTI so
+  // the list never stays longer than the limit.
+  async pushRecent(frequency: number, entry: string): Promise<void> {
+    const key = storyRecentKey(frequency);
+    await execMulti(
+      this.redis
+        .multi()
+        .lpush(key, entry)
+        .ltrim(key, 0, STORY_RECENT_LIMIT - 1),
+    );
+  }
+
+  // Queue length (LLEN, waiting ids only) and the raw recent entries (newest
+  // first, at most STORY_RECENT_LIMIT) in one MULTI round trip, so both values
+  // come from the same moment. Entries are returned unparsed.
+  async readSnapshot(frequency: number): Promise<{ queueLength: number; recent: string[] }> {
+    const [queueLength, recent] = await execMulti(
+      this.redis
+        .multi()
+        .llen(storyQueueKey(frequency))
+        .lrange(storyRecentKey(frequency), 0, STORY_RECENT_LIMIT - 1),
+    );
+    return { queueLength: queueLength as number, recent: recent as string[] };
+  }
+
   // Walks SCAN MATCH pattern until the cursor is back at 0 (never KEYS).
   private async scanKeys(pattern: string): Promise<string[]> {
     const keys = new Set<string>();
@@ -114,4 +144,18 @@ export class StoryQueueService {
     } while (cursor !== '0');
     return [...keys];
   }
+}
+
+type Multi = ReturnType<Redis['multi']>;
+
+// Run a MULTI and return each command's reply. ioredis resolves exec() with
+// [error, reply] pairs (null only when a WATCH aborted it), so a failed command
+// would otherwise pass silently; throw it instead, like a single command would.
+async function execMulti(multi: Multi): Promise<unknown[]> {
+  const results = await multi.exec();
+  if (results === null) throw new Error('Redis MULTI was aborted');
+  return results.map(([err, reply]) => {
+    if (err) throw err;
+    return reply;
+  });
 }

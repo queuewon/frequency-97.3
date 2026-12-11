@@ -13,6 +13,8 @@ import {
   STORY_ONAIR_KEY_PATTERN,
   storyOnAirKey,
   storyQueueKey,
+  storyRecentKey,
+  parseRecentEntry,
   frequencyFromQueueKey,
   STORY_QUEUE_KEY_PATTERN,
   toOnAirStory,
@@ -239,6 +241,49 @@ describe('result mapping', () => {
       queueLength: 3,
       submittedAt: '2026-12-10T00:00:00.000Z',
     });
+  });
+});
+
+describe('storyRecentKey', () => {
+  it('uses the story: prefix and formatFrequency like the other story keys', () => {
+    expect(storyRecentKey(97.3)).toBe('story:recent:97.3');
+    expect(storyRecentKey(100)).toBe('story:recent:100.0');
+    expect(storyRecentKey(0.1 + 97.2)).toBe(storyRecentKey(97.3));
+  });
+});
+
+describe('parseRecentEntry', () => {
+  const entry = {
+    storyId: 's1',
+    frequency: 97.3,
+    nickname: 'dj',
+    queueLength: 2,
+    submittedAt: '2026-12-10T00:00:00.000Z',
+  };
+
+  it('round-trips a stored story:submitted payload', () => {
+    expect(parseRecentEntry(JSON.stringify(entry))).toEqual(entry);
+    const anonymous = { ...entry, nickname: null };
+    expect(parseRecentEntry(JSON.stringify(anonymous))).toEqual(anonymous);
+  });
+
+  it('keeps only the payload fields', () => {
+    expect(parseRecentEntry(JSON.stringify({ ...entry, extra: 1 }))).toEqual(entry);
+  });
+
+  it.each([
+    ['not JSON', '{oops'],
+    ['JSON null', 'null'],
+    ['a JSON string', '"s1"'],
+    ['missing storyId', JSON.stringify({ ...entry, storyId: undefined })],
+    ['string frequency', JSON.stringify({ ...entry, frequency: '97.3' })],
+    ['numeric nickname', JSON.stringify({ ...entry, nickname: 7 })],
+    ['missing nickname', JSON.stringify({ ...entry, nickname: undefined })],
+    ['fractional queueLength', JSON.stringify({ ...entry, queueLength: 1.5 })],
+    ['negative queueLength', JSON.stringify({ ...entry, queueLength: -1 })],
+    ['numeric submittedAt', JSON.stringify({ ...entry, submittedAt: 0 })],
+  ])('returns null for %s', (_label, raw) => {
+    expect(parseRecentEntry(raw)).toBeNull();
   });
 });
 
