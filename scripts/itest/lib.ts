@@ -40,6 +40,8 @@ const MONGO_DB = 'frequency_itest';
 export const SCALE = 0.05;
 export const EVENT_TIME_SCALE = 0.1;
 export const EVENT_TICK_MS = 500;
+// Every itest server runs with the admin API on (stage 8); item 22 also starts one without it.
+export const ADMIN_TOKEN = 'itest-admin';
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export const t0 = Date.now();
@@ -116,23 +118,27 @@ let server: ChildProcess | null = null;
 
 export async function startServer(
   label = 'start',
-  envOverride: Record<string, string> = {},
+  // A value of undefined removes that variable (e.g. { ADMIN_TOKEN: undefined }).
+  envOverride: Record<string, string | undefined> = {},
 ): Promise<number> {
   if (server) throw new Error('server already running');
   appendFileSync(LOG_FILE, `\n--- server ${label} @ ${new Date().toISOString()} ---\n`);
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    PORT: String(PORT),
+    REDIS_URL,
+    MONGO_URI,
+    BROADCAST_DURATION_SCALE: String(SCALE),
+    EVENT_TIME_SCALE: String(EVENT_TIME_SCALE),
+    EVENT_TICK_MS: String(EVENT_TICK_MS),
+    ADMIN_TOKEN,
+    NO_COLOR: '1',
+    ...envOverride,
+  };
+  for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
   const child = spawn('node', [join(ROOT, 'apps/server/dist/main.js')], {
     cwd: join(ROOT, 'apps/server'),
-    env: {
-      ...process.env,
-      PORT: String(PORT),
-      REDIS_URL,
-      MONGO_URI,
-      BROADCAST_DURATION_SCALE: String(SCALE),
-      EVENT_TIME_SCALE: String(EVENT_TIME_SCALE),
-      EVENT_TICK_MS: String(EVENT_TICK_MS),
-      NO_COLOR: '1',
-      ...envOverride,
-    },
+    env: env as NodeJS.ProcessEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server = child;

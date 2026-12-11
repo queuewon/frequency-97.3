@@ -5,9 +5,11 @@
 //   pnpm build                            # runs apps/server/dist/main.js and imports contracts dist
 //   cd scripts/itest && npm install       # standalone package, outside the pnpm workspace
 //
-// Usage: node run.ts <item...>   e.g. node run.ts 1 2 3   (default: all items, 1-10, 11-20)
+// Usage: node run.ts <item...>   e.g. node run.ts 1 2 3   (default: all items, 1-10, 11-20, 22-31)
 // Items 11-20 (anomalies, event.ts) run with EVENT_TIME_SCALE=0.1 and EVENT_TICK_MS=500
 // (set for every item); 16b overrides EVENT_TIME_SCALE=1. Item 17 stops mongo like item 8.
+// Items 22-31 (admin API, admin.ts) use ADMIN_TOKEN=itest-admin, which lib.ts sets for every
+// server (item 22 also starts one without it). Items 29/30 stop mongo/redis and restart them.
 // Only Redis db 15 and Mongo database frequency_itest are used (flushed / dropped before
 // each item and at the end); the dev db0 and the frequency database are never touched.
 // Each item starts its own server on PORT 3999 with BROADCAST_DURATION_SCALE=0.05.
@@ -39,6 +41,7 @@ import {
   waitUntil,
   type Client,
 } from './lib.ts';
+import { adminItems } from './admin.ts';
 import { eventItems } from './event.ts';
 
 const F = 97.3;
@@ -718,6 +721,7 @@ const items: Record<string, () => Promise<void>> = {
   '9': item9,
   '10': item10,
   ...eventItems,
+  ...adminItems,
 };
 
 const selected = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(items);
