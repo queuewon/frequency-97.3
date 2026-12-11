@@ -5,6 +5,7 @@ import {
   type BroadcastEndedPayload,
   type BroadcastOnAirPayload,
 } from './broadcast.js';
+import { AnomalyEvent, type AnomalyPayload, type RumorPayload } from './event.js';
 import {
   RadioEvent,
   type RadioListenersPayload,
@@ -28,4 +29,6 @@ export interface ServerToClientEvents {
   [StoryEvent.Submitted]: (payload: StorySubmittedPayload) => void;
   [BroadcastEvent.OnAir]: (payload: BroadcastOnAirPayload) => void;
   [BroadcastEvent.Ended]: (payload: BroadcastEndedPayload) => void;
+  [AnomalyEvent.Anomaly]: (payload: AnomalyPayload) => void;
+  [AnomalyEvent.Rumor]: (payload: RumorPayload) => void;
 }
