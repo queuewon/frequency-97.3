@@ -525,7 +525,7 @@ async function item8() {
     log('docker compose stop mongo');
     compose('stop', 'mongo');
     log(`mongo stopped (${now() - tStop} ms)`);
-    const observeUntil = now() + Number(process.env.OBS_MS ?? 40000);
+    const observeUntil = now() + Number(process.env.OBS_MS ?? 75000);
     while (now() < observeUntil) {
       const l = await lists(FK);
       maxOnair = Math.max(maxOnair, l.onair.length);
