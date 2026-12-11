@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import {
+  type StorySnapshotPayload,
   type StorySubmitAck,
   type StorySubmitPayload,
   type StorySubmittedPayload,
@@ -207,6 +208,17 @@ export class StoryService {
       .map((frequency, index) => ({ frequency, queueLength: lengths[index] }))
       .filter((entry) => entry.queueLength > 0)
       .sort((a, b) => a.frequency - b.frequency);
+  }
+
+  // For the story:snapshot sent to a socket on tune (stage 9). queueLength has
+  // the same meaning as StorySubmittedPayload.queueLength (waiting ids only,
+  // the on-air id excluded); recent is the frequency's last submissions,
+  // newest first, at most STORY_RECENT_LIMIT, read from Redis (not Mongo, so a
+  // Mongo outage does not slow tune). Throws on Redis errors; the caller
+  // treats the snapshot as best effort.
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async getSnapshot(frequency: number): Promise<StorySnapshotPayload> {
+    throw new Error(`getSnapshot(${frequency}): not implemented`);
   }
 
   // Discard an id that can never air: warn, then take it out of the in-flight list.

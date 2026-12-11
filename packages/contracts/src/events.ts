@@ -15,6 +15,7 @@ import {
 import {
   StoryEvent,
   type StorySubmitAck,
+  type StorySnapshotPayload,
   type StorySubmitPayload,
   type StorySubmittedPayload,
 } from './story.js';
@@ -27,6 +28,7 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   [RadioEvent.Listeners]: (payload: RadioListenersPayload) => void;
   [StoryEvent.Submitted]: (payload: StorySubmittedPayload) => void;
+  [StoryEvent.Snapshot]: (payload: StorySnapshotPayload) => void;
   [BroadcastEvent.OnAir]: (payload: BroadcastOnAirPayload) => void;
   [BroadcastEvent.Ended]: (payload: BroadcastEndedPayload) => void;
   [AnomalyEvent.Anomaly]: (payload: AnomalyPayload) => void;
