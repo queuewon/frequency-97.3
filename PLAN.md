@@ -153,9 +153,98 @@ room 이름 규칙:
 
 - (radio/gateway, contracts) tune 직후 그 소켓이 현재 대기열 길이를 알 수 있게 해 주세요. 예: tune ack의 `RadioTuneResult`나 `radio:listeners`에 `queueLength` 추가. 지금은 다음 story/broadcast 이벤트까지 대기열이 `—`로 보인다. 계약 변경이므로 제안만 한다.
 
-## event / admin
+## 7단계 이상 현상
 
-이번 단계에서는 변경 없음.
+이상 현상(`event:anomaly` / `event:rumor`)을 event(서버)와 client 두 worktree로 나눠 병렬로 만든다. 계약은 `packages/contracts/src/event.ts`.
+
+> **규칙: 각 세션은 아래 자기 하위 섹션만 수정한다.** 체크 표시와 하위 항목 추가도 자기 하위 섹션 안에서만 한다.
+> 범위 밖 파일의 변경이 필요하면 직접 고치지 말고 자기 하위 섹션의 '요청:'에 적는다.
+> **이번 단계에 한해 gateway의 이상 현상 연결(`gateway/app.gateway.ts`, `app.gateway.spec.ts`)은 event 하위 섹션이 소유한다.**
+> **8단계(관리자)와 겹치지 않기:** 7단계가 병합될 때까지 `app.gateway.ts`와 `apps/client/src/store`는 7단계 소유다. 관리자 화면은 이상 현상 이력을 `EventService.listRecent`로 읽는다(event 내부 파일 import 금지).
+
+확정 설계:
+
+- 판정은 서버만 한다. 규칙(조건 → 결과)은 서버 코드의 표(`event.rules.ts`)로 관리하고, 클라이언트에는 결과(`AnomalyPayload`)만 보낸다.
+- 규칙 5개(표 순서 = 우선순위, 시간은 KST 기준):
+  1. `witching-hour`: 03:00~03:59에 청취자 1명 이상인 주파수 → SILENCE, 길이 12초, 쿨다운 3600초
+  2. `reversed-broadcast`: 사연이 송출 중이고 그 storyId의 해시 % 5 === 0(다섯 사연 중 하나 꼴, storyId로 결정되므로 테스트 가능) → REVERSED, 길이 10초, 쿨다운 300초. message는 섞여 들어갈 문장, storyId는 송출 중 사연
+  3. `ghost-listener`: 청취자가 정확히 1명인 상태로 60초 이상 머문 주파수 → GHOST_LISTENER, 길이 15초, 쿨다운 600초. message는 가짜 접수 알림에 쓸 문장
+  4. `cursed-104.4`: 104.4에 청취자 1명 이상 → WHISPER, 길이 9초, 쿨다운 90초
+  5. `crowd`: 아무 주파수나 청취자 3명 이상 → STATIC, 길이 6초, 쿨다운 180초
+- 길이, 쿨다운, ghost-listener의 60초에는 환경변수 `EVENT_TIME_SCALE`(기본 1)을 곱한다(통합 확인 때 줄이려고, `BROADCAST_DURATION_SCALE`과 같은 방식).
+- 판정 시점:
+  - (a) 그 주파수의 청취자 수가 바뀔 때. gateway가 `radio:listeners`를 방송한 직후 `notifyListeners`로 알려 준다.
+  - (b) `EVENT_TICK_MS`(기본 30000)마다 도는 tick이 청취자가 있는 주파수들을 다시 판정한다(시간·머문 시간·송출 상태 조건용).
+  - 주파수별 청취자 수와 "1명이 된 시각"은 (a)로 받은 값으로 메모리에 들고 있는다. **단일 인스턴스 전제**이고 radio 모듈은 건드리지 않는다. 재기동 후에는 재접속한 소켓들의 tune으로 다시 채워진다.
+  - 송출 상태는 `BroadcastService.getCurrent`(공개 API)로 읽는다. event가 broadcast에 의존하고 그 반대는 없다.
+- 전체 알림(`event:rumor`):
+  - 이상 현상이 발화하면 전체 쿨다운 `event:rumor:cooldown`(SET NX PX 60초×scale)을 잡은 경우에만 접속한 모든 소켓에 보낸다. 여러 주파수에서 동시에 터져도 알림이 쏟아지지 않게 하려는 것이다.
+  - frequencyHint는 발생 주파수의 숫자 하나를 ▒로 가린 문자열이다(가릴 자리는 rumorId로 결정). message는 서버 문장 목록에서 고르고, durationMs는 5초×scale.
+  - 클라이언트는 지직거리는 글리치로 몇 초간 띄운다. 조건·종류는 숨긴다.
+- 중복 방지: Redis Lua 한 번으로 원자적으로 판단한다.
+  - `event:active:<freq>`(진행 중 이상 현상 JSON, PX=길이)가 있으면 아무것도 안 한다(주파수마다 한 번에 하나).
+  - 없으면 `event:cooldown:<freq>:<ruleId>`를 SET NX PX=쿨다운. 실패하면 다음 규칙으로 간다. 성공하면 active를 SET한다.
+  - 키는 Redis에 있으므로 재기동해도 쿨다운과 진행 중 이상 현상이 남는다. 재접속 폭주가 이상 현상을 다시 터뜨리지 않고, 재기동 직후 tune한 소켓도 진행 중인 것을 받는다.
+  - `event:*` 키는 radio 기동 정리 대상이 아니다.
+- 전달은 at-most-once로 충분하다. 발화하면 구독자(gateway)에게 알려 room에 방송하고, 그다음 Mongo에 이력을 남긴다. Mongo 실패는 경고 로그만 남긴다. 이상 현상은 이미 일어났고, 이력이 빠지는 쪽이 이상 현상이 막히는 것보다 낫다. 사연(at-least-once)과 다른 이유는 잃었을 때의 비용이 다르기 때문이다.
+
+main이 깐 공통 토대 (2026-12-11):
+
+- Mongo 연결을 story 모듈에서 `apps/server/src/infra/mongo/`(`MongoModule`)로 옮겼다. `forRootAsync`(lazyConnection, error 로그)와 `beforeApplicationShutdown`(연결 중이면 abort)을 그대로 옮겼고 동작은 같다. 정적 모듈이라 story·event가 둘 다 import해도 연결은 하나다. `@Global`이 아니므로 Mongo를 쓰는 모듈은 `MongoModule`을 직접 import한다. `StoryModule`에는 `forFeature`만 남았다.
+- `apps/server/src/event/` 뼈대:
+  - `event.rules.ts`: `AnomalyRule` 타입, 규칙 5개(`ANOMALY_RULES`), 문장 목록(`WHISPER_LINES`, `REVERSED_LINES`, `GHOST_LISTENER_LINES`, `RUMOR_LINES`), `RUMOR_DURATION_MS`, `RUMOR_COOLDOWN_MS`. 실제 값으로 채운 데이터다.
+  - `event.domain.ts`: `matchRules`, `isWithinKstHours`, `isReversalTarget`, `pickLine`, `maskFrequency`, `activeKey`, `cooldownKey`, `parseTimeScale` 시그니처(몸통 `not implemented`), `RUMOR_COOLDOWN_KEY` 상수, `MatchContext` 타입.
+  - `event.schema.ts`: `anomalies` 컬렉션(`anomalyId` unique, `startedAt` 내림차순 인덱스).
+  - `event.service.ts`: `EventService`(`notifyListeners`, `getActive`, `subscribe`, `listRecent`, 몸통 `not implemented`)와 `AnomalyListener`. 두 라이프사이클 훅(`onModuleInit`, `onModuleDestroy`)은 Nest가 자동으로 부르므로 빈 몸통 + TODO다.
+  - `event.module.ts`: MongoModule, `forFeature(Anomaly)`, BroadcastModule import. `index.ts`가 공개 API(`EventModule`, `EventService`, `AnomalyListener`).
+- `AppModule`과 `GatewayModule`이 `EventModule`을 import한다. `AppGateway`에는 아직 주입하지 않았다. `app.module.spec.ts`가 `EventService` 연결을 확인한다.
+- `.env.example`에 `EVENT_TICK_MS=30000`, `EVENT_TIME_SCALE=1`을 추가했다.
+
+### event (서버)
+
+담당: `apps/server/src/event/`, 이번 단계에 한해 `gateway/app.gateway.ts`의 이상 현상 연결(관련 spec 포함). contracts와 다른 서버 모듈은 수정하지 않는다.
+
+- [ ] 순수 함수 구현과 테스트(`event.domain.spec.ts`)
+  - `isWithinKstHours`: KST 경계 02:59 / 03:00 / 03:59 / 04:00
+  - `matchRules`: 주파수 조건, minListeners, 혼자 머문 시간 경계(scale 반영), 뒤집기 대상, 표 순서
+  - `isReversalTarget`, `pickLine`(같은 id → 같은 문장)
+  - `maskFrequency`: 숫자 하나만 가리고 점은 유지
+  - `activeKey` / `cooldownKey`는 `formatFrequency` 사용, `parseTimeScale`은 `BROADCAST_DURATION_SCALE`과 같은 규칙
+- [ ] Lua 스크립트: active 있으면 busy, 쿨다운 SET NX 실패면 cooldown, 성공하면 active SET 후 fired
+- [ ] 서비스 판정 흐름: 맞는 규칙을 표 순서대로 시도한다. busy면 중단하고, cooldown이면 다음 규칙으로 간다. 발화하면 구독자에게 `onAnomaly` → 전체 쿨다운을 잡았으면 `onRumor` → Mongo 기록 순서로 처리한다. Mongo 실패는 경고 한 줄만 남긴다.
+- [ ] 주파수별 청취자 수와 1명이 된 시각 기록(1명이 아니게 되면 초기화, 0이면 목록에서 뺌)
+- [ ] 송출 상태는 `BroadcastService.getCurrent`로 읽는다
+- [ ] tick: setInterval + unref, `onModuleDestroy`에서 정리, 겹친 tick 무시. 시계와 tick 주기를 주입할 수 있게
+- [ ] `getActive`, `subscribe`, `listRecent` 구현
+- [ ] gateway 연결
+  - `radio:listeners` 방송 직후 `notifyListeners`: tune한 새 주파수와 떠난 주파수, disconnect, untune 모두
+  - tune 성공 후 `getActive`가 있으면 그 소켓에만 `event:anomaly`(ack보다 먼저)
+  - `subscribe`: `onAnomaly`는 room 방송, `onRumor`는 `server.emit`으로 전체 방송
+  - 모두 best effort라 tune ack에는 영향 없음
+- [ ] 단위 테스트: Redis mock, Mongo model mock, 가짜 타이머
+
+요청: 없음
+
+### client (이상 현상 수신)
+
+담당: `apps/client/src/` 안(store, ui, audio). 서버와 contracts는 수정하지 않는다.
+
+- [ ] store: 진행 중 이상 현상 상태
+  - 수용 규칙은 `broadcast:onAir`와 같다: tune 대기 중이면 요청 주파수, 아니면 확정 주파수와 `formatFrequency`가 같을 때만 받는다
+  - anomalyId 중복 무시, tune 시작·끊김 시 비움
+  - 끝 계산은 렌더러가 `startedAt + durationMs`와 now로 한다(store에 now 없음, `broadcastProgress`처럼 순수 선택자)
+- [ ] store: `event:rumor`는 주파수와 무관하게 받는다. rumorId 중복 무시, tune해도 안 지움, 끊기면 비움
+- [ ] 선택자: REVERSED는 지금 onAir의 storyId와 같을 때만 효과. GHOST_LISTENER는 표시용 청취자 수 = 실제 + 1(실제 상태는 안 바꿈)
+- [ ] ui
+  - 이상 현상 패널: 종류 한국어 이름, 문장 타자 효과, 남은 시간
+  - REVERSED: ON AIR 본문을 거꾸로 + 섞인 문장
+  - GHOST_LISTENER: 청취자 수 +1 깜빡임과 가짜 접수 알림
+  - 전체 알림: 화면 위 지직거리는 글리치 띠(frequencyHint + message, 몇 초)
+- [ ] audio: STATIC(잡음 크게), SILENCE(음성·잡음 모두 음소거), WHISPER(낮은 웅얼거림), REVERSED(음성 흔들림), 전체 알림(짧은 지직 소리). 끝나면 원래대로
+- [ ] 비주얼 디자인은 맨 마지막 단계라 기능만, 기존 스타일 수준으로
+- [ ] store 테스트(Vitest)
+
+요청: 없음
 
 ## 후속 작업
 

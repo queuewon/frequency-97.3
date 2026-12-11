@@ -1,6 +1,7 @@
 import { Test, type TestingModule } from '@nestjs/testing';
 import type { Redis } from 'ioredis';
 import { AppModule } from './app.module';
+import { EventService } from './event';
 import { AppGateway } from './gateway/app.gateway';
 import { REDIS_CLIENT } from './infra/redis';
 import { RadioService } from './radio';
@@ -17,9 +18,10 @@ describe('AppModule', () => {
     await moduleRef.close();
   });
 
-  it('wires radio, story and gateway providers', () => {
+  it('wires radio, story, event and gateway providers', () => {
     expect(moduleRef.get(RadioService)).toBeInstanceOf(RadioService);
     expect(moduleRef.get(StoryService)).toBeInstanceOf(StoryService);
+    expect(moduleRef.get(EventService)).toBeInstanceOf(EventService);
     expect(moduleRef.get(AppGateway)).toBeInstanceOf(AppGateway);
   });
 
