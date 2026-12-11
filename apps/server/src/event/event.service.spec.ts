@@ -355,6 +355,123 @@ describe('EventService', () => {
     });
   });
 
+  describe('tick and on-air judgment', () => {
+    // Fake timers: run due timers and the promise callbacks they trigger.
+    const advance = (ms: number) => jest.advanceTimersByTimeAsync(ms);
+    const unsubscribeBroadcast = jest.fn<void, []>();
+    type OnAir = (payload: BroadcastOnAirPayload) => void;
+    const onAirListener = (): OnAir => {
+      expect(broadcast.subscribe).toHaveBeenCalledTimes(1);
+      const [listener] = broadcast.subscribe.mock.calls[0] as [{ onAir: OnAir }];
+      return listener.onAir;
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: T0 });
+      broadcast.subscribe.mockReturnValue(unsubscribeBroadcast);
+      service.onModuleInit();
+    });
+
+    afterEach(() => {
+      service.onModuleDestroy();
+      jest.useRealTimers();
+    });
+
+    it('re-judges tracked frequencies every tick', async () => {
+      service.notifyListeners(97.3, 1);
+      await advance(0);
+      expect(redis.eval).not.toHaveBeenCalled();
+
+      clock = T0 + 60_000;
+      await advance(1000);
+      expect(anomalies).toMatchObject([{ kind: AnomalyKind.GhostListener }]);
+
+      await advance(1000);
+      expect(redis.results).toEqual(['fired', 'busy']);
+    });
+
+    it('does not judge a frequency that dropped to 0', async () => {
+      service.notifyListeners(97.3, 3);
+      service.notifyListeners(97.3, 0);
+      await advance(3000);
+
+      expect(redis.eval).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips a tick while the previous one is still running', async () => {
+      const pending: Array<(value: unknown) => void> = [];
+      redis.eval.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+      service.notifyListeners(97.3, 3); // eval 1 (not a tick)
+      await advance(1000); // tick 1: eval 2, left pending
+      await advance(1000); // tick 2: skipped
+      expect(redis.eval).toHaveBeenCalledTimes(2);
+
+      for (const resolve of pending) resolve('busy');
+      await advance(1000); // tick 3 runs again
+      expect(redis.eval).toHaveBeenCalledTimes(3);
+    });
+
+    it('unrefs the tick timer', () => {
+      const timer = (service as unknown as { tickTimer: NodeJS.Timeout }).tickTimer;
+      expect(timer.hasRef()).toBe(false);
+    });
+
+    it('stops ticking, judging and on-air handling after destroy', async () => {
+      const onAir = onAirListener();
+      service.notifyListeners(97.3, 3);
+      await advance(0);
+      expect(redis.eval).toHaveBeenCalledTimes(1);
+
+      service.onModuleDestroy();
+      service.onModuleDestroy();
+      expect(unsubscribeBroadcast).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+
+      broadcast.getCurrent.mockReturnValue(onAirStory(TARGET_STORY));
+      onAir(onAirStory(TARGET_STORY));
+      service.notifyListeners(97.3, 3);
+      await advance(5000);
+      expect(redis.eval).toHaveBeenCalledTimes(1);
+    });
+
+    it('fires REVERSED when a target story goes on air, after the onAir call returns', async () => {
+      const onAir = onAirListener();
+      service.notifyListeners(97.3, 2);
+      await advance(0);
+      expect(redis.eval).not.toHaveBeenCalled();
+
+      broadcast.getCurrent.mockReturnValue(onAirStory(TARGET_STORY));
+      onAir(onAirStory(TARGET_STORY));
+      expect(anomalies).toEqual([]);
+
+      await advance(0);
+      expect(anomalies).toMatchObject([
+        { kind: AnomalyKind.Reversed, frequency: 97.3, storyId: TARGET_STORY },
+      ]);
+      expect(REVERSED_LINES).toContain(anomalies[0].message);
+    });
+
+    it('does not fire when a non-target story goes on air', async () => {
+      const onAir = onAirListener();
+      service.notifyListeners(97.3, 2);
+      broadcast.getCurrent.mockReturnValue(onAirStory('story-0'));
+      onAir(onAirStory('story-0'));
+      await advance(0);
+
+      expect(redis.eval).not.toHaveBeenCalled();
+      expect(anomalies).toEqual([]);
+    });
+
+    it('does not judge an on-air frequency it has no listener count for', async () => {
+      const onAir = onAirListener();
+      broadcast.getCurrent.mockReturnValue(onAirStory(TARGET_STORY, 88.1));
+      onAir(onAirStory(TARGET_STORY, 88.1));
+      await advance(0);
+
+      expect(redis.eval).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getActive', () => {
     const payload: AnomalyPayload = {
       anomalyId: 'a-1',

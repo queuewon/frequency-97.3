@@ -99,10 +99,12 @@ function isAnomalyPayload(value: unknown): value is AnomalyPayload {
 // Judged (a) when a frequency's listener count changes (notifyListeners, called
 // by the gateway right after it broadcasts radio:listeners) and (b) on a tick
 // every EVENT_TICK_MS for frequencies with listeners (time, alone time and
-// on-air conditions). Listener counts and "became 1 at" times are kept in
-// memory from (a): single-instance assumption; after a restart they refill
-// from reconnecting sockets' tunes. On-air state comes from
-// BroadcastService.getCurrent.
+// on-air conditions) and (c) when a story goes on air (BroadcastService
+// onAir), because stories air for 8-45 s and a 30 s tick would mostly miss
+// them. Listener counts and "became 1 at" times are kept in memory from (a):
+// single-instance assumption; after a restart they refill from reconnecting
+// sockets' tunes. Only tracked frequencies (count > 0) are judged. On-air
+// state comes from BroadcastService.getCurrent.
 //
 // Dedup is one atomic Redis Lua call per attempt: event:active:<freq> exists ->
 // busy (one anomaly per frequency at a time); else SET NX the rule's cooldown
@@ -122,6 +124,10 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
   private readonly tickMs: number;
   private readonly timeScale: number;
   private destroyed = false;
+  private tickTimer: NodeJS.Timeout | null = null;
+  // true while a tick's judgments are running; an overlapping tick is skipped.
+  private ticking = false;
+  private unsubscribeBroadcast: (() => void) | null = null;
 
   constructor(
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
@@ -213,15 +219,47 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
   }
 
   // Called by Nest at startup: must not throw.
+  // Starts the tick (unref: it never keeps the process alive) and judges a
+  // frequency whenever a story goes on air there.
   onModuleInit(): void {
-    // TODO(event): start the tick (setInterval EVENT_TICK_MS, unref).
+    if (this.destroyed || this.tickTimer) return;
+    this.tickTimer = setInterval(() => void this.tick(), this.tickMs);
+    this.tickTimer.unref();
+    try {
+      this.unsubscribeBroadcast = this.broadcast.subscribe({
+        // judge awaits Redis before notifying, so the anomaly always reaches
+        // the room after the gateway's synchronous broadcast:onAir relay.
+        onAir: (payload) => {
+          if (!this.destroyed) void this.judge(formatFrequency(payload.frequency));
+        },
+        onEnded: () => undefined,
+      });
+    } catch (err) {
+      this.logger.warn(`broadcast subscribe failed: ${String(err)}`);
+    }
   }
 
-  // Called by Nest at shutdown: must not throw.
+  // Called by Nest at shutdown: must not throw. Safe to call twice.
   onModuleDestroy(): void {
     this.destroyed = true;
+    if (this.tickTimer) clearInterval(this.tickTimer);
+    this.tickTimer = null;
+    this.unsubscribeBroadcast?.();
+    this.unsubscribeBroadcast = null;
     this.tracked.clear();
     this.listeners.clear();
+  }
+
+  // Re-judge every tracked frequency. Skipped while the previous tick's
+  // judgments are still running (slow Redis must not pile ticks up).
+  private async tick(): Promise<void> {
+    if (this.ticking || this.destroyed) return;
+    this.ticking = true;
+    try {
+      await Promise.allSettled([...this.tracked.keys()].map((key) => this.judge(key)));
+    } finally {
+      this.ticking = false;
+    }
   }
 
   // Judge one tracked frequency: try matching rules in table order until one
