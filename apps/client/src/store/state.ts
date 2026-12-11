@@ -12,7 +12,6 @@ import type {
 import type { ServerEvent } from './connection';
 
 export const DEFAULT_FREQUENCY = 97.3;
-export const RECENT_SUBMITTED_LIMIT = 3;
 
 // Errors produced by the client itself (never sent by the server).
 export const ClientErrorCode = {
@@ -65,7 +64,8 @@ export interface ClientState {
   anomaly: AnomalyPayload | null;
   // Last global notice, whatever the frequency. Survives tuning; cleared on disconnect.
   rumor: RumorPayload | null;
-  // Newest first, at most RECENT_SUBMITTED_LIMIT. Content is not part of the event.
+  // Newest submittedAt first, unique by storyId, at most STORY_RECENT_LIMIT (contracts).
+  // Content is not part of the event.
   recentSubmitted: readonly StorySubmittedPayload[];
   draft: Draft;
   // Id for the next submission; rotated only after a successful one so a retry is idempotent.
