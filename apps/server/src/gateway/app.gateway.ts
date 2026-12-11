@@ -104,10 +104,11 @@ export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDe
   // 1. state change (room move): must match Redis, so a failure is compensated
   //    by untune() and answered with INTERNAL;
   // 2. notification (radio:listeners, the on-air story to this socket, kick,
-  //    the running anomaly to this socket): best effort; Redis and rooms are
-  //    already consistent and the next broadcast corrects the count, so the
-  //    ack stays ok. Order to this socket: radio:listeners, broadcast:onAir,
-  //    event:anomaly, then the ack.
+  //    the running anomaly to this socket, the story snapshot to this socket):
+  //    best effort; Redis and rooms are already consistent and the next
+  //    broadcast corrects the count, so the ack stays ok. Order to this
+  //    socket: radio:listeners, broadcast:onAir, event:anomaly,
+  //    story:snapshot, then the ack.
   private async tune(client: AppSocket, requested: number): Promise<RadioTuneAck> {
     let result: Awaited<ReturnType<RadioService['tune']>>;
     try {
@@ -137,7 +138,24 @@ export class AppGateway implements OnGatewayDisconnect, OnModuleInit, OnModuleDe
     await this.tryBroadcastListeners(frequency);
     this.tryJoinBroadcast(client, frequency);
     await this.trySendActiveAnomaly(client, frequency);
+    await this.trySendStorySnapshot(client, frequency);
     return ack;
+  }
+
+  // A socket that just tuned in (or re-tuned after a reconnect) gets the
+  // frequency's queue length and recent submissions, which it would otherwise
+  // only learn from the next story:submitted. Read after the room join, and
+  // StoryService.submit writes the recent list before story:submitted is
+  // broadcast, so a submission racing this tune reaches the socket through at
+  // least one of the two (the client merges them by storyId). Best effort:
+  // a failure is logged and the tune ack stays ok.
+  private async trySendStorySnapshot(client: AppSocket, frequency: number): Promise<void> {
+    try {
+      const snapshot = await this.story.getSnapshot(frequency);
+      client.emit(StoryEvent.Snapshot, snapshot);
+    } catch (err) {
+      this.logger.warn(`story:snapshot to ${client.id} failed: ${String(err)}`);
+    }
   }
 
   // A socket that just tuned in gets the anomaly still running there (same
