@@ -463,9 +463,11 @@ main이 깐 공통 토대 (2026-12-11):
 
 ### sync-client
 
-- [ ] story:snapshot 수신 → 현재 원하는 주파수와 같을 때만 적용, recentSubmitted에 storyId로 합치고 submittedAt 최신순 STORY_RECENT_LIMIT개, queueLength 갱신
-- [ ] RECENT_SUBMITTED_LIMIT을 계약 상수로
-- [ ] 재접속 후 재tune에서도 채워지는지 테스트
+- [x] story:snapshot 수신 → 현재 원하는 주파수와 같을 때만 적용, recentSubmitted에 storyId로 합치고 submittedAt 최신순 STORY_RECENT_LIMIT개, queueLength 갱신
+- [x] RECENT_SUBMITTED_LIMIT을 계약 상수로
+- [x] 재접속 후 재tune에서도 채워지는지 테스트
+
+메모: 다른 방 이벤트와 같은 `acceptsFrequency`(연결 중 + pendingTune 우선, 없으면 tunedFrequency)로 받는다. 합치기는 순수 함수 `mergeRecentSubmitted`(store/reduce.ts)로 story:submitted도 같이 쓴다(같은 storyId가 두 번 와도 하나). tuneAcked(ok)는 recentSubmitted·queueLength를 건드리지 않으므로 ack 전에 온 스냅샷이 유지된다. submitted가 스냅샷을 앞지르면 queueLength는 잠깐 스냅샷 값(1 작을 수 있음)이 되고 다음 이벤트가 고친다(설계대로).
 
 ## 후속 작업
 
