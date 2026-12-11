@@ -134,6 +134,19 @@ describe('StoryQueueService', () => {
     expect(redis.scan).toHaveBeenNthCalledWith(2, '17', 'MATCH', 'story:onair:*', 'COUNT', 500);
   });
 
+  it('scanQueueKeys follows the cursor with COUNT 500 and de-duplicates', async () => {
+    redis.scan
+      .mockResolvedValueOnce(['9', ['story:queue:97.3']])
+      .mockResolvedValueOnce(['4', []])
+      .mockResolvedValueOnce(['0', ['story:queue:97.3', 'story:queue:88.1']]);
+
+    await expect(queue.scanQueueKeys()).resolves.toEqual(['story:queue:97.3', 'story:queue:88.1']);
+    expect(redis.scan).toHaveBeenCalledTimes(3);
+    expect(redis.scan).toHaveBeenNthCalledWith(1, '0', 'MATCH', 'story:queue:*', 'COUNT', 500);
+    expect(redis.scan).toHaveBeenNthCalledWith(2, '9', 'MATCH', 'story:queue:*', 'COUNT', 500);
+    expect(redis.scan).toHaveBeenNthCalledWith(3, '4', 'MATCH', 'story:queue:*', 'COUNT', 500);
+  });
+
   it('queueLength reads LLEN of the queue', async () => {
     redis.llen.mockResolvedValue(2);
     await expect(queue.queueLength(97.3)).resolves.toBe(2);

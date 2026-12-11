@@ -169,6 +169,54 @@ describe('BroadcastService', () => {
     );
   });
 
+  describe('listCurrent', () => {
+    const claimedOn = (frequency: number, storyId: string): ClaimResult => ({
+      kind: 'story',
+      story: { ...onAirStory(storyId), frequency },
+      queueLength: 0,
+    });
+
+    it('returns [] when nothing is on air', () => {
+      expect(service.listCurrent()).toEqual([]);
+    });
+
+    it('lists only on-air frequencies, sorted ascending, same payloads as getCurrent', async () => {
+      const pending = deferred<ClaimResult>();
+      story.claimNext.mockImplementation((frequency) => {
+        if (frequency === 101.1) return Promise.resolve(claimedOn(101.1, 's-101'));
+        if (frequency === 88.1) return Promise.resolve(claimedOn(88.1, 's-88'));
+        if (frequency === 95.5) return pending.promise; // still claiming
+        return Promise.resolve({ kind: 'empty' });
+      });
+
+      service.kick(101.1);
+      service.kick(88.1);
+      service.kick(95.5);
+      service.kick(FREQ);
+      await flush();
+
+      const current = service.listCurrent();
+      expect(current.map((payload) => payload.storyId)).toEqual(['s-88', 's-101']);
+      expect(current[0]).toBe(service.getCurrent(88.1));
+      expect(current[1]).toBe(service.getCurrent(101.1));
+
+      pending.resolve({ kind: 'empty' });
+      await flush();
+    });
+
+    it('drops a frequency once its story has ended', async () => {
+      story.claimNext
+        .mockResolvedValueOnce(claimed('s1', 0, 'hi'))
+        .mockResolvedValue({ kind: 'empty' });
+      service.kick(FREQ);
+      await flush();
+      expect(service.listCurrent()).toHaveLength(1);
+
+      await advance(airDurationMs('hi', 1));
+      expect(service.listCurrent()).toEqual([]);
+    });
+  });
+
   it('stays idle after an empty claim', async () => {
     service.kick(FREQ);
     await flush();

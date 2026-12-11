@@ -13,6 +13,8 @@ import {
   STORY_ONAIR_KEY_PATTERN,
   storyOnAirKey,
   storyQueueKey,
+  frequencyFromQueueKey,
+  STORY_QUEUE_KEY_PATTERN,
   toOnAirStory,
   toSubmitResult,
   toSubmittedPayload,
@@ -150,6 +152,30 @@ describe('frequencyFromOnAirKey', () => {
     'other:onair:97.3',
   ])('rejects %s', (key) => {
     expect(frequencyFromOnAirKey(key)).toBeNull();
+  });
+});
+
+describe('frequencyFromQueueKey', () => {
+  it('round-trips keys built by storyQueueKey', () => {
+    expect(frequencyFromQueueKey(storyQueueKey(97.3))).toBe(97.3);
+    expect(frequencyFromQueueKey(storyQueueKey(100))).toBe(100);
+  });
+
+  it('is matched by the SCAN pattern', () => {
+    expect(STORY_QUEUE_KEY_PATTERN).toBe('story:queue:*');
+    expect(storyQueueKey(88.1).startsWith(STORY_QUEUE_KEY_PATTERN.slice(0, -1))).toBe(true);
+  });
+
+  it.each([
+    'story:queue:97.30',
+    'story:queue:97',
+    'story:queue:100',
+    'story:queue:',
+    'story:queue:abc',
+    'story:onair:97.3',
+    'other:queue:97.3',
+  ])('rejects %s', (key) => {
+    expect(frequencyFromQueueKey(key)).toBeNull();
   });
 });
 

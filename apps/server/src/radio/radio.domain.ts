@@ -71,9 +71,14 @@ export const LISTENERS_KEY_PATTERN = `${LISTENERS_KEY_PREFIX}*`;
 // key). Round trip: listenersKey(result) === key, same as story's
 // frequencyFromOnAirKey, so a key rebuilt from the result is the same key.
 export function frequencyFromListenersKey(key: string): number | null {
-  void key;
-  throw new Error('not implemented');
+  if (!key.startsWith(LISTENERS_KEY_PREFIX)) return null;
+  const frequency = Number(key.slice(LISTENERS_KEY_PREFIX.length));
+  if (!Number.isFinite(frequency)) return null;
+  return listenersKey(frequency) === key ? frequency : null;
 }
+
+// SCAN COUNT hint for listListeners (keys examined per round trip).
+export const LISTENERS_SCAN_COUNT = 500;
 
 export function parseStoredFrequency(value: string | null | undefined): number | null {
   if (value === null || value === undefined || value === '') return null;

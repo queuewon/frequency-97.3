@@ -8,6 +8,7 @@ type RedisMock = {
   eval: jest.Mock<Promise<unknown>, unknown[]>;
   get: jest.Mock<Promise<string | null>, [string]>;
   scard: jest.Mock<Promise<number>, [string]>;
+  scan: jest.Mock<Promise<[string, string[]]>, unknown[]>;
 };
 
 function setup() {
@@ -15,6 +16,7 @@ function setup() {
     eval: jest.fn<Promise<unknown>, unknown[]>(),
     get: jest.fn<Promise<string | null>, [string]>(),
     scard: jest.fn<Promise<number>, [string]>(),
+    scan: jest.fn<Promise<[string, string[]]>, unknown[]>(),
   };
   const service = new RadioService(redis as unknown as Redis);
   return { redis, service };
@@ -145,6 +147,97 @@ describe('RadioService', () => {
 
       await expect(service.getListeners(97.34)).resolves.toEqual({ frequency: 97.3, count: 0 });
       expect(redis.scard).toHaveBeenCalledWith('radio:listeners:97.3');
+    });
+  });
+
+  describe('listListeners', () => {
+    it('follows the SCAN cursor with MATCH/COUNT until it returns 0', async () => {
+      const { redis, service } = setup();
+      redis.scan
+        .mockResolvedValueOnce(['17', ['radio:listeners:97.3']])
+        .mockResolvedValueOnce(['42', []])
+        .mockResolvedValueOnce(['0', ['radio:listeners:88.1']]);
+      redis.scard.mockResolvedValue(2);
+
+      await expect(service.listListeners()).resolves.toEqual([
+        { frequency: 88.1, count: 2 },
+        { frequency: 97.3, count: 2 },
+      ]);
+      expect(redis.scan).toHaveBeenCalledTimes(3);
+      expect(redis.scan).toHaveBeenNthCalledWith(
+        1,
+        '0',
+        'MATCH',
+        'radio:listeners:*',
+        'COUNT',
+        500,
+      );
+      expect(redis.scan).toHaveBeenNthCalledWith(
+        2,
+        '17',
+        'MATCH',
+        'radio:listeners:*',
+        'COUNT',
+        500,
+      );
+      expect(redis.scan).toHaveBeenNthCalledWith(
+        3,
+        '42',
+        'MATCH',
+        'radio:listeners:*',
+        'COUNT',
+        500,
+      );
+    });
+
+    it('ignores keys that listenersKey would not build and keys SCAN repeats', async () => {
+      const { redis, service } = setup();
+      redis.scan
+        .mockResolvedValueOnce(['5', ['radio:listeners:97.3', 'radio:listeners:97.30']])
+        .mockResolvedValueOnce([
+          '0',
+          ['radio:listeners:97.3', 'radio:listeners:foo', 'radio:listeners:108.0'],
+        ]);
+      redis.scard.mockResolvedValue(1);
+
+      await expect(service.listListeners()).resolves.toEqual([
+        { frequency: 97.3, count: 1 },
+        { frequency: 108, count: 1 },
+      ]);
+      expect(redis.scard).toHaveBeenCalledTimes(2);
+      expect(redis.scard).toHaveBeenCalledWith('radio:listeners:97.3');
+      expect(redis.scard).toHaveBeenCalledWith('radio:listeners:108.0');
+    });
+
+    it('leaves out sets that emptied between SCAN and SCARD, sorted ascending', async () => {
+      const { redis, service } = setup();
+      redis.scan.mockResolvedValueOnce([
+        '0',
+        ['radio:listeners:101.1', 'radio:listeners:90.0', 'radio:listeners:95.5'],
+      ]);
+      redis.scard.mockImplementation((key) =>
+        Promise.resolve(key === 'radio:listeners:95.5' ? 0 : 4),
+      );
+
+      await expect(service.listListeners()).resolves.toEqual([
+        { frequency: 90, count: 4 },
+        { frequency: 101.1, count: 4 },
+      ]);
+    });
+
+    it('returns [] when nobody is tuned', async () => {
+      const { redis, service } = setup();
+      redis.scan.mockResolvedValueOnce(['0', []]);
+
+      await expect(service.listListeners()).resolves.toEqual([]);
+      expect(redis.scard).not.toHaveBeenCalled();
+    });
+
+    it('throws on Redis errors', async () => {
+      const { redis, service } = setup();
+      redis.scan.mockRejectedValueOnce(new Error('redis down'));
+
+      await expect(service.listListeners()).rejects.toThrow('redis down');
     });
   });
 });

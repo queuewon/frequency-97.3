@@ -143,6 +143,7 @@ describe('StoryService on-air delivery', () => {
     returnToQueueHead: jest.fn(),
     restoreInFlight: jest.fn(),
     scanInFlightKeys: jest.fn(),
+    scanQueueKeys: jest.fn(),
     queueLength: jest.fn(),
   };
   let service: StoryService;
@@ -356,6 +357,40 @@ describe('StoryService on-air delivery', () => {
     it('throws Redis errors', async () => {
       queue.scanInFlightKeys.mockRejectedValueOnce(new Error('redis down'));
       await expect(service.recover()).rejects.toThrow('redis down');
+    });
+  });
+
+  describe('listQueueLengths', () => {
+    it('returns non-empty queues sorted by frequency, skipping keys storyQueueKey would not build', async () => {
+      queue.scanQueueKeys.mockResolvedValueOnce([
+        'story:queue:97.3',
+        'story:queue:97.30',
+        'story:queue:88.1',
+        'story:queue:x',
+        'story:queue:100.0',
+      ]);
+      const lengths: Record<number, number> = { 97.3: 2, 88.1: 1, 100: 0 };
+      queue.queueLength.mockImplementation((frequency: number) =>
+        Promise.resolve(lengths[frequency]),
+      );
+
+      await expect(service.listQueueLengths()).resolves.toEqual([
+        { frequency: 88.1, queueLength: 1 },
+        { frequency: 97.3, queueLength: 2 },
+      ]);
+      expect(queue.queueLength).toHaveBeenCalledTimes(3);
+    });
+
+    it('returns [] when there is no queue', async () => {
+      queue.scanQueueKeys.mockResolvedValueOnce([]);
+      await expect(service.listQueueLengths()).resolves.toEqual([]);
+      expect(queue.queueLength).not.toHaveBeenCalled();
+    });
+
+    it('throws Redis errors', async () => {
+      queue.scanQueueKeys.mockResolvedValueOnce(['story:queue:97.3']);
+      queue.queueLength.mockRejectedValueOnce(new Error('redis down'));
+      await expect(service.listQueueLengths()).rejects.toThrow('redis down');
     });
   });
 });
