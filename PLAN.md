@@ -434,6 +434,39 @@ main이 깐 공통 토대 (2026-12-11):
 - tune 때 최근 접수 목록·`queueLength` 계약(6단계 요청, 8단계에서 미룸).
 - itest 하네스: 서버 기동 직후 첫 연결 실패(32번)를 줄이려면 `startServer`가 포트 응답(예: `/api/admin/snapshot` 또는 socket 연결)을 확인한 뒤 반환하게 한다. 8번 `OBS_MS` 기본값 75000도 7단계 후보 그대로.
 
+## 9단계 장애·부하
+
+목표: "죽였다 살려도 버티는가, 많이 붙어도 버티는가"를 숫자(실패 응답 시간, 복구 시간, 유실·중복 수, p95)로 확인한다. 순서는 토대 고치기(빨리 실패, 기동 대기, tune 상태 동기화) → 장애 시나리오 → 부하 테스트. 설계 이유는 `.handoff/09-notes.md`.
+
+이번 단계에 한해 resilience는 `apps/server/src/infra/`와 `scripts/itest`를 수정할 수 있다.
+
+공통 토대(main):
+
+- 계약: `StoryEvent.Snapshot`(`story:snapshot`), `StorySnapshotPayload { frequency, queueLength, recent[] }`, `STORY_RECENT_LIMIT = 3`. 서버 → tune한 그 소켓에만, ack 전에, best effort.
+- `queueLength` 의미(story:submitted와 같음): 대기열(`story:queue:<freq>`)에 남은 수. 제출 시 RPUSH 결과라 방금 넣은 사연을 포함하고, 송출 중인 사연(`story:onair:<freq>`로 옮겨진 것)은 세지 않는다.
+- 서버 시그니처: `StoryService.getSnapshot(frequency)`(뼈대).
+
+### resilience
+
+- [ ] Redis 빨리 실패(maxRetriesPerRequest 1, commandTimeout 2000, connectTimeout 2000, env REDIS_COMMAND_TIMEOUT_MS)
+- [ ] Mongo serverSelectionTimeoutMS 3000(env MONGO_SERVER_SELECTION_TIMEOUT_MS)
+- [ ] 빨리 실패해도 재시도 루프(송출 스케줄러, event tick, 고아 재시도)에 간격이 있고 로그가 폭주하지 않음
+- [ ] 관리자: Redis 실패만 503, 그 밖은 500 + error 로그
+- [ ] itest startServer가 실제 연결 확인 후 반환
+- [ ] itest 8번 OBS_MS 기본 75000
+
+### sync (서버)
+
+- [ ] 제출 성공 시 story:recent:<freq>에 LPUSH+LTRIM(최대 STORY_RECENT_LIMIT), 중복 제출은 넣지 않음, 실패해도 제출은 성공
+- [ ] getSnapshot
+- [ ] gateway tune: anomaly 다음, ack 전에 story:snapshot을 그 소켓에만(best effort)
+
+### sync-client
+
+- [ ] story:snapshot 수신 → 현재 원하는 주파수와 같을 때만 적용, recentSubmitted에 storyId로 합치고 submittedAt 최신순 STORY_RECENT_LIMIT개, queueLength 갱신
+- [ ] RECENT_SUBMITTED_LIMIT을 계약 상수로
+- [ ] 재접속 후 재tune에서도 채워지는지 테스트
+
 ## 후속 작업
 
 gateway 병합 리뷰와 E2E 확인(2026-12-10)에서 나온 항목을 2차 병렬로 나눈다. MVP 범위 안에서 처리한다.
