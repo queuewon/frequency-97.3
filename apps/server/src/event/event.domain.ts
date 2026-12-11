@@ -1,5 +1,10 @@
 // Pure functions of the event module: no IO, no clock (now is passed in).
-import { formatFrequency } from '@frequency/contracts';
+import {
+  FREQUENCY_MAX,
+  FREQUENCY_MIN,
+  FREQUENCY_STEP,
+  formatFrequency,
+} from '@frequency/contracts';
 import type { AnomalyRule } from './event.rules';
 
 // Facts about one frequency at one moment, gathered by EventService.
@@ -85,13 +90,47 @@ export function pickLine(lines: readonly string[], id: string): string {
 }
 
 // formatFrequency(frequency) with exactly one digit replaced by ▒; the dot is
-// kept (e.g. 97.3 -> "9▒.3"). Which digit is chosen deterministically from
-// rumorId. The exact frequency must not be recoverable from the result alone.
+// kept (e.g. 97.3 -> "9▒.3"). The exact frequency must not be recoverable
+// from the result, given the public range FREQUENCY_MIN..FREQUENCY_MAX: only
+// a digit whose ten replacements leave at least two valid frequencies
+// (maskCandidates) may be masked, e.g. never the 9 of 97.3 ("▒7.3" -> only
+// 97.3). Which candidate is chosen deterministically from rumorId.
+// Every in-range frequency has at least one such digit (the ones digit
+// always qualifies; checked over the whole range in the spec). Throws for a
+// frequency without one, which can only be out of range.
 export function maskFrequency(frequency: number, rumorId: string): string {
-  const chars = [...formatFrequency(frequency)];
-  const digitIndexes = chars.flatMap((char, index) => (/[0-9]/.test(char) ? [index] : []));
-  chars[digitIndexes[hashString(rumorId) % digitIndexes.length]] = MASK_CHAR;
-  return chars.join('');
+  const exact = formatFrequency(frequency);
+  const positions = [...exact].flatMap((_, index) =>
+    maskCandidates(exact, index).length >= 2 ? [index] : [],
+  );
+  if (positions.length === 0) {
+    throw new Error(`maskFrequency: no digit of ${exact} can be masked safely`);
+  }
+  const index = positions[hashString(rumorId) % positions.length];
+  return exact.slice(0, index) + MASK_CHAR + exact.slice(index + 1);
+}
+
+// The valid frequencies (formatFrequency strings) that "formatted with the
+// digit at index replaced by 0-9" can stand for: in FREQUENCY_MIN..
+// FREQUENCY_MAX, on the FREQUENCY_STEP grid, and written exactly as
+// formatFrequency writes them (so "07.3" is not 7.3). [] when index is not a
+// digit. Exported for tests.
+export function maskCandidates(formatted: string, index: number): string[] {
+  if (!/^[0-9]$/.test(formatted[index] ?? '')) return [];
+  const candidates: string[] = [];
+  for (let digit = 0; digit <= 9; digit++) {
+    const text = formatted.slice(0, index) + String(digit) + formatted.slice(index + 1);
+    if (isValidFrequencyText(text)) candidates.push(text);
+  }
+  return candidates;
+}
+
+function isValidFrequencyText(text: string): boolean {
+  const value = Number(text);
+  if (!Number.isFinite(value) || formatFrequency(value) !== text) return false;
+  const steps = Math.round((value - FREQUENCY_MIN) / FREQUENCY_STEP);
+  const onGrid = formatFrequency(FREQUENCY_MIN + steps * FREQUENCY_STEP) === text;
+  return onGrid && steps >= 0 && value <= FREQUENCY_MAX + FREQUENCY_STEP / 2;
 }
 
 // event:active:<formatFrequency(f)>: JSON AnomalyPayload of the anomaly in

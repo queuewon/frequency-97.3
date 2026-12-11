@@ -1,10 +1,16 @@
-import { formatFrequency } from '@frequency/contracts';
+import {
+  FREQUENCY_MAX,
+  FREQUENCY_MIN,
+  FREQUENCY_STEP,
+  formatFrequency,
+} from '@frequency/contracts';
 import {
   activeKey,
   cooldownKey,
   isReversalTarget,
   isWithinKstHours,
   type MatchContext,
+  maskCandidates,
   maskFrequency,
   matchRules,
   parseTimeScale,
@@ -197,29 +203,88 @@ describe('pickLine', () => {
 });
 
 describe('maskFrequency', () => {
-  const unmask = (masked: string, exact: string) => {
-    const index = masked.indexOf('▒');
-    return masked.slice(0, index) + exact[index] + masked.slice(index + 1);
-  };
+  // Every frequency a listener can tune to: 87.5..108.0 in 0.1 steps.
+  const ALL_FREQUENCIES = Array.from(
+    { length: Math.round((FREQUENCY_MAX - FREQUENCY_MIN) / FREQUENCY_STEP) + 1 },
+    (_, i) => Number(formatFrequency(FREQUENCY_MIN + i * FREQUENCY_STEP)),
+  );
+  const RUMOR_IDS = Array.from({ length: 12 }, (_, i) => `rumor-${i}`);
 
-  it.each([97.3, 104.4, 88.1, 97.30000001])('masks exactly one digit of %s', (frequency) => {
-    const exact = formatFrequency(frequency);
-    for (let i = 0; i < 20; i++) {
-      const masked = maskFrequency(frequency, `rumor-${i}`);
-      expect(masked).toHaveLength(exact.length);
-      expect([...masked].filter((c) => c === '▒')).toHaveLength(1);
-      expect(masked.indexOf('.')).toBe(exact.indexOf('.'));
-      expect(unmask(masked, exact)).toBe(exact);
+  // What a reader who knows the public range can make of a masked hint.
+  const possibleFrequencies = (masked: string) =>
+    maskCandidates(masked.replace('▒', '0'), masked.indexOf('▒'));
+
+  it('covers the whole public range', () => {
+    expect(ALL_FREQUENCIES).toHaveLength(206);
+    expect(ALL_FREQUENCIES[0]).toBe(87.5);
+    expect(ALL_FREQUENCIES.at(-1)).toBe(108);
+  });
+
+  it('always has a safe digit: the ones digit qualifies for every frequency', () => {
+    for (const frequency of ALL_FREQUENCIES) {
+      const exact = formatFrequency(frequency);
+      expect(maskCandidates(exact, exact.indexOf('.') - 1).length).toBeGreaterThanOrEqual(2);
     }
   });
 
-  it('gives the same result for the same rumorId', () => {
-    expect(maskFrequency(97.3, 'rumor-a')).toBe(maskFrequency(97.3, 'rumor-a'));
+  it('never reveals the exact frequency, for every frequency and many rumorIds', () => {
+    for (const frequency of ALL_FREQUENCIES) {
+      const exact = formatFrequency(frequency);
+      for (const rumorId of RUMOR_IDS) {
+        const masked = maskFrequency(frequency, rumorId);
+        // (a) exactly one ▒, same length, dot kept
+        expect([...masked].filter((c) => c === '▒')).toHaveLength(1);
+        expect(masked).toHaveLength(exact.length);
+        expect(masked.indexOf('.')).toBe(exact.indexOf('.'));
+        // (b) at least two in-range frequencies fit the hint
+        const possible = possibleFrequencies(masked);
+        expect(possible.length).toBeGreaterThanOrEqual(2);
+        // (c) one of them is the real frequency
+        expect(possible).toContain(exact);
+        // (d) deterministic
+        expect(maskFrequency(frequency, rumorId)).toBe(masked);
+      }
+    }
   });
 
-  it('masks different digits for different rumorIds', () => {
-    const results = new Set(Array.from({ length: 30 }, (_, i) => maskFrequency(97.3, `r-${i}`)));
-    expect(results).toEqual(new Set(['▒7.3', '9▒.3', '97.▒']));
+  it('never masks a digit that would give the frequency away', () => {
+    // ▒7.3 can only be 97.3; 108.▒ only 108.0; 1▒8.0 only 108.0.
+    const masks97 = new Set(RUMOR_IDS.map((id) => maskFrequency(97.3, id)));
+    expect(masks97).toEqual(new Set(['9▒.3', '97.▒']));
+    const masks108 = new Set(RUMOR_IDS.map((id) => maskFrequency(108, id)));
+    expect(masks108).toEqual(new Set(['10▒.0']));
+  });
+
+  it('normalizes float noise like formatFrequency', () => {
+    expect(maskFrequency(97.30000001, 'rumor-a')).toBe(maskFrequency(97.3, 'rumor-a'));
+  });
+
+  it('throws for a frequency with no safe digit (only possible out of range)', () => {
+    expect(() => maskFrequency(5.5, 'rumor-a')).toThrow();
+  });
+});
+
+describe('maskCandidates', () => {
+  it('lists the in-range, correctly written frequencies for a digit position', () => {
+    expect(maskCandidates('97.3', 0)).toEqual(['97.3']);
+    expect(maskCandidates('97.3', 1)).toEqual([
+      '90.3',
+      '91.3',
+      '92.3',
+      '93.3',
+      '94.3',
+      '95.3',
+      '96.3',
+      '97.3',
+      '98.3',
+      '99.3',
+    ]);
+    expect(maskCandidates('87.3', 3)).toEqual(['87.5', '87.6', '87.7', '87.8', '87.9']);
+    expect(maskCandidates('108.0', 4)).toEqual(['108.0']);
+  });
+
+  it('is empty for the dot', () => {
+    expect(maskCandidates('97.3', 2)).toEqual([]);
   });
 });
 

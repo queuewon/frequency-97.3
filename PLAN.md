@@ -209,6 +209,7 @@ main이 깐 공통 토대 (2026-12-11):
   - `matchRules`: 주파수 조건, minListeners, 혼자 머문 시간 경계(정확히 60초면 맞음, scale 반영), 뒤집기 대상, 표 순서
   - `isReversalTarget`, `pickLine`(같은 id → 같은 문장): FNV-1a 32bit 해시(broadcast `pickVoiceId`와 같은 방식, event 안에 따로 둠)
   - `maskFrequency`: 숫자 하나만 가리고 점은 유지
+    - 공개 범위(87.5~108.0, 0.1 단위)에서 가린 자리에 0~9를 넣어 나오는 유효 주파수가 2개 이상인 자리만 가린다(`maskCandidates`, 예: `▒7.3`·`108.▒`처럼 하나로 복원되는 자리는 안 가림). 일의 자리는 206개 주파수 모두에서 후보라 후보가 없는 경우는 없다(전 범위 테스트로 확인).
   - `activeKey` / `cooldownKey`는 `formatFrequency` 사용, `parseTimeScale`은 `BROADCAST_DURATION_SCALE`과 같은 규칙
   - 추가: `scaleMs(base, scale)` = `max(1, round(base × scale))` (PX와 durationMs는 양의 정수)
 - [x] Lua 스크립트(`event.scripts.ts`의 `FIRE_ANOMALY_SCRIPT`): active 있으면 `'busy'`, 쿨다운 SET NX 실패면 `'cooldown'`, 성공하면 active SET 후 `'fired'`
