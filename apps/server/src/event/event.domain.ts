@@ -154,8 +154,11 @@ export const COOLDOWN_KEY_PATTERN = 'event:cooldown:*';
 // Frequency of an event:active key found by SCAN, or null when activeKey
 // would not build that key (round trip, like story's frequencyFromOnAirKey).
 export function frequencyFromActiveKey(key: string): number | null {
-  void key;
-  throw new Error('not implemented');
+  const prefix = 'event:active:';
+  if (!key.startsWith(prefix)) return null;
+  const frequency = parseKeyNumber(key.slice(prefix.length));
+  if (frequency === null) return null;
+  return activeKey(frequency) === key ? frequency : null;
 }
 
 // { frequency, ruleId } of an event:cooldown key found by SCAN, or null when
@@ -163,8 +166,25 @@ export function frequencyFromActiveKey(key: string): number | null {
 // ruleId may contain dots (cursed-104.4), so split at the first ':' after the
 // prefix and confirm with cooldownKey(frequency, ruleId) === key.
 export function parseCooldownKey(key: string): { frequency: number; ruleId: string } | null {
-  void key;
-  throw new Error('not implemented');
+  const prefix = 'event:cooldown:';
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const separator = rest.indexOf(':');
+  if (separator <= 0) return null;
+  const frequency = parseKeyNumber(rest.slice(0, separator));
+  const ruleId = rest.slice(separator + 1);
+  if (frequency === null || ruleId === '') return null;
+  return cooldownKey(frequency, ruleId) === key ? { frequency, ruleId } : null;
+}
+
+// SCAN COUNT hint for the admin inspection (keys examined per round trip).
+export const EVENT_SCAN_COUNT = 500;
+
+// Number(text) when finite. The round trip in the callers rejects every text
+// formatFrequency would not write (blank, '97.30', '1e2', ...).
+function parseKeyNumber(text: string): number | null {
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
 }
 
 // Global rumor cooldown (SET NX PX = RUMOR_COOLDOWN_MS × scale).

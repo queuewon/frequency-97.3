@@ -5,8 +5,12 @@ import {
   formatFrequency,
 } from '@frequency/contracts';
 import {
+  ACTIVE_KEY_PATTERN,
   activeKey,
+  COOLDOWN_KEY_PATTERN,
   cooldownKey,
+  frequencyFromActiveKey,
+  parseCooldownKey,
   isReversalTarget,
   isWithinKstHours,
   type MatchContext,
@@ -293,6 +297,68 @@ describe('keys', () => {
     expect(activeKey(97.30000001)).toBe('event:active:97.3');
     expect(activeKey(88)).toBe('event:active:88.0');
     expect(cooldownKey(104.4, 'cursed-104.4')).toBe('event:cooldown:104.4:cursed-104.4');
+  });
+});
+
+describe('frequencyFromActiveKey', () => {
+  it('round-trips keys built by activeKey', () => {
+    expect(frequencyFromActiveKey(activeKey(97.3))).toBe(97.3);
+    expect(frequencyFromActiveKey(activeKey(88))).toBe(88);
+  });
+
+  it('is matched by the SCAN pattern', () => {
+    expect(activeKey(97.3).startsWith(ACTIVE_KEY_PATTERN.slice(0, -1))).toBe(true);
+  });
+
+  it.each([
+    'event:active:97.30',
+    'event:active:88',
+    'event:active:',
+    'event:active:abc',
+    'event:cooldown:97.3:crowd',
+    'radio:active:97.3',
+  ])('rejects %s', (key) => {
+    expect(frequencyFromActiveKey(key)).toBeNull();
+  });
+});
+
+describe('parseCooldownKey', () => {
+  it('round-trips keys built by cooldownKey, ruleIds with dots included', () => {
+    expect(parseCooldownKey(cooldownKey(97.3, 'crowd'))).toEqual({
+      frequency: 97.3,
+      ruleId: 'crowd',
+    });
+    expect(parseCooldownKey(cooldownKey(104.4, 'cursed-104.4'))).toEqual({
+      frequency: 104.4,
+      ruleId: 'cursed-104.4',
+    });
+    expect(parseCooldownKey(cooldownKey(100, 'a:b'))).toEqual({ frequency: 100, ruleId: 'a:b' });
+  });
+
+  it('round-trips every rule id in the table', () => {
+    for (const rule of ANOMALY_RULES) {
+      expect(parseCooldownKey(cooldownKey(91.1, rule.id))).toEqual({
+        frequency: 91.1,
+        ruleId: rule.id,
+      });
+    }
+  });
+
+  it('is matched by the SCAN pattern', () => {
+    expect(cooldownKey(97.3, 'crowd').startsWith(COOLDOWN_KEY_PATTERN.slice(0, -1))).toBe(true);
+  });
+
+  it.each([
+    'event:cooldown:97.30:crowd',
+    'event:cooldown:97:crowd',
+    'event:cooldown:97.3',
+    'event:cooldown:97.3:',
+    'event:cooldown::crowd',
+    'event:cooldown:abc:crowd',
+    'event:active:97.3',
+    'event:rumor:cooldown',
+  ])('rejects %s', (key) => {
+    expect(parseCooldownKey(key)).toBeNull();
   });
 });
 

@@ -5,6 +5,8 @@ import {
   RadioErrorCode,
 } from '@frequency/contracts';
 import {
+  frequencyFromListenersKey,
+  LISTENERS_KEY_PATTERN,
   listenersKey,
   normalizeFrequency,
   parseStoredFrequency,
@@ -72,6 +74,32 @@ describe('redis keys', () => {
   it('uses formatFrequency, so float noise maps to the same key', () => {
     expect(listenersKey(97.30000000000001)).toBe('radio:listeners:97.3');
     expect(listenersKey(0.1 * 3 + 97)).toBe('radio:listeners:97.3');
+  });
+});
+
+describe('frequencyFromListenersKey', () => {
+  it('round-trips keys built by listenersKey', () => {
+    expect(frequencyFromListenersKey(listenersKey(97.3))).toBe(97.3);
+    expect(frequencyFromListenersKey(listenersKey(108))).toBe(108);
+    expect(frequencyFromListenersKey(listenersKey(88.1))).toBe(88.1);
+  });
+
+  it('is matched by the SCAN pattern', () => {
+    expect(LISTENERS_KEY_PATTERN).toBe('radio:listeners:*');
+    expect(listenersKey(97.3).startsWith(LISTENERS_KEY_PATTERN.slice(0, -1))).toBe(true);
+  });
+
+  it.each([
+    'radio:listeners:97.30',
+    'radio:listeners:97',
+    'radio:listeners:108',
+    'radio:listeners:',
+    'radio:listeners:abc',
+    'radio:listeners: 97.3',
+    'radio:socket:97.3',
+    'story:queue:97.3',
+  ])('rejects %s', (key) => {
+    expect(frequencyFromListenersKey(key)).toBeNull();
   });
 });
 

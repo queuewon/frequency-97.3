@@ -9,7 +9,11 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import {
+  type AdminActiveAnomaly,
+  type AdminAloneTimer,
+  type AdminCooldown,
   type AdminEventInspection,
+  AnomalyKind,
   type AnomalyPayload,
   type AnomalyRecord,
   formatFrequency,
@@ -20,10 +24,15 @@ import type { Model } from 'mongoose';
 import { BroadcastService } from '../broadcast';
 import { REDIS_CLIENT } from '../infra/redis';
 import {
+  ACTIVE_KEY_PATTERN,
   activeKey,
+  COOLDOWN_KEY_PATTERN,
   cooldownKey,
+  EVENT_SCAN_COUNT,
+  frequencyFromActiveKey,
   maskFrequency,
   matchRules,
+  parseCooldownKey,
   parseTimeScale,
   pickLine,
   RUMOR_COOLDOWN_KEY,
@@ -64,6 +73,11 @@ export const EVENT_SERVICE_OPTIONS = Symbol('EVENT_SERVICE_OPTIONS');
 
 const DEFAULT_TICK_MS = 30_000;
 
+// Base alone threshold of the ghost-listener rule (unscaled), for inspect.
+// matchRules compares aloneForMs × timeScale without rounding; so does inspect.
+const GHOST_ALONE_BASE_MS =
+  ANOMALY_RULES.find((rule) => rule.kind === AnomalyKind.GhostListener)?.aloneForMs ?? 0;
+
 // EVENT_TICK_MS: a positive integer, or DEFAULT_TICK_MS otherwise.
 function parseTickMs(raw: string | undefined): number {
   const value = Number(raw);
@@ -92,6 +106,20 @@ function isAnomalyPayload(value: unknown): value is AnomalyPayload {
     typeof v.startedAt === 'string' &&
     typeof v.durationMs === 'number'
   );
+}
+
+// The stored AnomalyPayload, or null when the value is missing, not JSON, not
+// an AnomalyPayload or has an unreadable startedAt.
+function parseActive(raw: string | null): AnomalyPayload | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isAnomalyPayload(parsed) && Number.isFinite(Date.parse(parsed.startedAt))
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 // Decides and fires anomalies. Only the server judges; rules live in
@@ -234,8 +262,78 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
   //   tickMs and timeScale as this instance uses them.
   // "now" is this.now() (the injectable clock). Single-instance premise as for
   // tracked. Throws on Redis errors.
-  inspect(): Promise<AdminEventInspection> {
-    throw new Error('not implemented');
+  async inspect(): Promise<AdminEventInspection> {
+    const [activeKeys, cooldownKeys] = await Promise.all([
+      this.scanKeys(ACTIVE_KEY_PATTERN),
+      this.scanKeys(COOLDOWN_KEY_PATTERN),
+    ]);
+    const activeFrequencies = activeKeys.flatMap((key) => {
+      const frequency = frequencyFromActiveKey(key);
+      return frequency === null ? [] : [{ key, frequency }];
+    });
+    const cooldownEntries = cooldownKeys.flatMap((key) => {
+      const parsed = parseCooldownKey(key);
+      return parsed === null ? [] : [{ key, ...parsed }];
+    });
+    const [activeValues, cooldownTtls, rumorTtl] = await Promise.all([
+      Promise.all(activeFrequencies.map(({ key }) => this.redis.get(key))),
+      Promise.all(cooldownEntries.map(({ key }) => this.redis.pttl(key))),
+      this.redis.pttl(RUMOR_COOLDOWN_KEY),
+    ]);
+    const nowMs = this.now().getTime();
+
+    const active: AdminActiveAnomaly[] = [];
+    activeFrequencies.forEach(({ key }, index) => {
+      const payload = parseActive(activeValues[index]);
+      if (payload === null) {
+        // null = expired between SCAN and GET; anything else is unreadable.
+        if (activeValues[index] !== null) this.logger.warn(`inspect: unreadable ${key}; skipped`);
+        return;
+      }
+      const endsAt = Date.parse(payload.startedAt) + payload.durationMs;
+      active.push({ ...payload, remainingMs: Math.max(0, endsAt - nowMs) });
+    });
+    active.sort((a, b) => a.frequency - b.frequency);
+
+    const cooldowns: AdminCooldown[] = [];
+    cooldownEntries.forEach(({ key, frequency, ruleId }, index) => {
+      const ttl = cooldownTtls[index];
+      if (ttl === -1) {
+        this.logger.warn(`inspect: ${key} has no expiry; skipped`);
+        return;
+      }
+      // -2: expired between SCAN and PTTL.
+      if (ttl > 0) cooldowns.push({ frequency, ruleId, remainingMs: ttl });
+    });
+    cooldowns.sort(
+      (a, b) =>
+        a.remainingMs - b.remainingMs ||
+        a.frequency - b.frequency ||
+        a.ruleId.localeCompare(b.ruleId),
+    );
+
+    if (rumorTtl === -1) this.logger.warn(`inspect: ${RUMOR_COOLDOWN_KEY} has no expiry`);
+
+    const alone: AdminAloneTimer[] = [];
+    for (const entry of this.tracked.values()) {
+      if (entry.count === 1 && entry.aloneSince !== null) {
+        alone.push({
+          frequency: entry.frequency,
+          aloneForMs: Math.max(0, nowMs - entry.aloneSince),
+        });
+      }
+    }
+    alone.sort((a, b) => a.frequency - b.frequency);
+
+    return {
+      active,
+      cooldowns,
+      rumorCooldownMs: rumorTtl > 0 ? rumorTtl : null,
+      alone,
+      ghostAloneThresholdMs: GHOST_ALONE_BASE_MS * this.timeScale,
+      tickMs: this.tickMs,
+      timeScale: this.timeScale,
+    };
   }
 
   // Called by Nest at startup: must not throw.
@@ -268,6 +366,25 @@ export class EventService implements OnModuleInit, OnModuleDestroy {
     this.unsubscribeBroadcast = null;
     this.tracked.clear();
     this.listeners.clear();
+  }
+
+  // Every key matching pattern: SCAN until the cursor is back at 0 (never
+  // KEYS), de-duplicated because SCAN may report a key twice.
+  private async scanKeys(pattern: string): Promise<string[]> {
+    const keys = new Set<string>();
+    let cursor = '0';
+    do {
+      const [next, batch] = await this.redis.scan(
+        cursor,
+        'MATCH',
+        pattern,
+        'COUNT',
+        EVENT_SCAN_COUNT,
+      );
+      for (const key of batch) keys.add(key);
+      cursor = next;
+    } while (cursor !== '0');
+    return [...keys];
   }
 
   // Re-judge every tracked frequency. Skipped while the previous tick's

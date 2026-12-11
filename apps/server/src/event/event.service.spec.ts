@@ -25,6 +25,7 @@ const T0 = Date.UTC(2026, 11, 11, 3, 0); // 12:00 KST, outside the witching hour
 // live Redis is checked in the integration run after the merge.
 function createFakeRedis() {
   const store = new Map<string, string>();
+  const ttls = new Map<string, number>();
   const results: string[] = [];
   const redis = {
     store,
@@ -55,6 +56,19 @@ function createFakeRedis() {
       return Promise.resolve('OK');
     }),
     get: jest.fn((key: string): Promise<string | null> => Promise.resolve(store.get(key) ?? null)),
+    // TTLs in ms for inspect; a stored key without one has no expiry (-1).
+    ttls,
+    pttl: jest.fn((key: string): Promise<number> =>
+      Promise.resolve(ttls.get(key) ?? (store.has(key) ? -1 : -2)),
+    ),
+    // One page with every stored key matching 'prefix*'.
+    scan: jest.fn(
+      (_cursor: string, _match: 'MATCH', pattern: string): Promise<[string, string[]]> =>
+        Promise.resolve([
+          '0',
+          [...store.keys()].filter((key) => key.startsWith(pattern.slice(0, -1))),
+        ]),
+    ),
   };
   return redis;
 }
@@ -591,6 +605,178 @@ describe('EventService', () => {
       const chain = mockFind([]);
       chain.exec.mockRejectedValue(new Error('mongo down'));
       await expect(service.listRecent(5)).rejects.toThrow('mongo down');
+    });
+  });
+
+  describe('inspect', () => {
+    const anomalyOn = (frequency: number, overrides: Partial<AnomalyPayload> = {}) => ({
+      anomalyId: `a-${frequency}`,
+      frequency,
+      kind: AnomalyKind.Static,
+      message: null,
+      storyId: null,
+      startedAt: new Date(T0 - 2_000).toISOString(),
+      durationMs: 6_000,
+      ...overrides,
+    });
+
+    it('returns empty lists and the configured numbers when nothing is stored', async () => {
+      await expect(service.inspect()).resolves.toEqual({
+        active: [],
+        cooldowns: [],
+        rumorCooldownMs: null,
+        alone: [],
+        ghostAloneThresholdMs: 60_000,
+        tickMs: 1000,
+        timeScale: 1,
+      });
+    });
+
+    it('follows SCAN cursors with MATCH/COUNT to the end for both patterns', async () => {
+      redis.store.set('event:active:97.3', JSON.stringify(anomalyOn(97.3)));
+      redis.store.set('event:cooldown:97.3:crowd', '1');
+      redis.ttls.set('event:cooldown:97.3:crowd', 5_000);
+      redis.scan.mockImplementation((cursor: string, _match: 'MATCH', pattern: string) => {
+        if (cursor === '0') return Promise.resolve(['7', []]);
+        if (cursor === '7') return Promise.resolve(['3', []]);
+        const key =
+          pattern === 'event:active:*' ? 'event:active:97.3' : 'event:cooldown:97.3:crowd';
+        return Promise.resolve(['0', [key, key]]);
+      });
+
+      const result = await service.inspect();
+
+      expect(result.active.map((a) => a.anomalyId)).toEqual(['a-97.3']);
+      expect(result.cooldowns).toEqual([{ frequency: 97.3, ruleId: 'crowd', remainingMs: 5_000 }]);
+      for (const pattern of ['event:active:*', 'event:cooldown:*']) {
+        const calls = redis.scan.mock.calls.filter((call) => call[2] === pattern);
+        expect(calls.map((call) => call[0])).toEqual(['0', '7', '3']);
+        expect(calls[0]).toEqual(['0', 'MATCH', pattern, 'COUNT', 500]);
+      }
+      expect(redis.get).toHaveBeenCalledTimes(1);
+      expect(redis.pttl).toHaveBeenCalledWith('event:cooldown:97.3:crowd');
+      expect(redis.pttl).toHaveBeenCalledTimes(2);
+    });
+
+    it('lists running anomalies by frequency with remainingMs from the injected clock', async () => {
+      redis.store.set('event:active:104.4', JSON.stringify(anomalyOn(104.4)));
+      redis.store.set(
+        'event:active:88.1',
+        JSON.stringify(anomalyOn(88.1, { startedAt: new Date(T0 - 10_000).toISOString() })),
+      );
+
+      const { active } = await service.inspect();
+
+      expect(active).toEqual([
+        { ...anomalyOn(88.1, { startedAt: new Date(T0 - 10_000).toISOString() }), remainingMs: 0 },
+        { ...anomalyOn(104.4), remainingMs: 4_000 },
+      ]);
+    });
+
+    it('skips unreadable active values and keys activeKey would not build', async () => {
+      redis.store.set('event:active:97.3', 'not json');
+      redis.store.set('event:active:88.1', JSON.stringify({ anomalyId: 1 }));
+      redis.store.set(
+        'event:active:90.1',
+        JSON.stringify(anomalyOn(90.1, { startedAt: 'yesterday' })),
+      );
+      redis.store.set('event:active:97.30', JSON.stringify(anomalyOn(97.3)));
+      redis.store.set('event:active:101.1', JSON.stringify(anomalyOn(101.1)));
+
+      const { active } = await service.inspect();
+
+      expect(active.map((a) => a.frequency)).toEqual([101.1]);
+      expect(redis.get).not.toHaveBeenCalledWith('event:active:97.30');
+      expect(warn).toHaveBeenCalledTimes(3);
+    });
+
+    it('skips an active key that expired between SCAN and GET without a warning', async () => {
+      redis.scan.mockImplementation((_cursor: string, _match: 'MATCH', pattern: string) =>
+        Promise.resolve(['0', pattern === 'event:active:*' ? ['event:active:97.3'] : []]),
+      );
+      await expect(service.inspect()).resolves.toEqual(expect.objectContaining({ active: [] }));
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('splits cooldown keys (dotted rule ids too), skips -2 and warns on -1, sorted by remainingMs', async () => {
+      const set = (key: string, ttl?: number) => {
+        redis.store.set(key, '1');
+        if (ttl !== undefined) redis.ttls.set(key, ttl);
+      };
+      set('event:cooldown:104.4:cursed-104.4', 80_000);
+      set('event:cooldown:97.3:crowd', 3_000);
+      set('event:cooldown:88.1:ghost-listener', 3_000);
+      set('event:cooldown:90.1:crowd'); // no expiry: -1
+      set('event:cooldown:91.1:crowd', -2); // expired meanwhile
+      set('event:cooldown:97.30:crowd', 1_000); // not a cooldownKey key
+
+      const { cooldowns } = await service.inspect();
+
+      expect(cooldowns).toEqual([
+        { frequency: 88.1, ruleId: 'ghost-listener', remainingMs: 3_000 },
+        { frequency: 97.3, ruleId: 'crowd', remainingMs: 3_000 },
+        { frequency: 104.4, ruleId: 'cursed-104.4', remainingMs: 80_000 },
+      ]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('event:cooldown:90.1:crowd'));
+    });
+
+    it('reports the rumor cooldown PTTL, null when it is gone', async () => {
+      redis.store.set(RUMOR_COOLDOWN_KEY, 'a-1');
+      redis.ttls.set(RUMOR_COOLDOWN_KEY, 42_000);
+      await expect(service.inspect()).resolves.toEqual(
+        expect.objectContaining({ rumorCooldownMs: 42_000, cooldowns: [] }),
+      );
+
+      redis.store.delete(RUMOR_COOLDOWN_KEY);
+      redis.ttls.delete(RUMOR_COOLDOWN_KEY);
+      await expect(service.inspect()).resolves.toEqual(
+        expect.objectContaining({ rumorCooldownMs: null }),
+      );
+    });
+
+    it('warns and reports null when the rumor cooldown has no expiry', async () => {
+      redis.store.set(RUMOR_COOLDOWN_KEY, 'a-1');
+      await expect(service.inspect()).resolves.toEqual(
+        expect.objectContaining({ rumorCooldownMs: null }),
+      );
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(RUMOR_COOLDOWN_KEY));
+    });
+
+    it('lists only tracked frequencies with exactly one listener, by frequency', async () => {
+      service.notifyListeners(101.1, 1);
+      clock = T0 + 5_000;
+      service.notifyListeners(88.1, 1);
+      service.notifyListeners(97.3, 2);
+      service.notifyListeners(95.5, 1);
+      service.notifyListeners(95.5, 0);
+      clock = T0 + 20_000;
+      await flush();
+
+      const { alone } = await service.inspect();
+
+      expect(alone).toEqual([
+        { frequency: 88.1, aloneForMs: 15_000 },
+        { frequency: 101.1, aloneForMs: 20_000 },
+      ]);
+    });
+
+    it('applies timeScale to the ghost threshold and reports tickMs and timeScale', async () => {
+      service.onModuleDestroy();
+      service = create({ tickMs: 250, timeScale: 0.05 });
+      await expect(service.inspect()).resolves.toEqual(
+        expect.objectContaining({ ghostAloneThresholdMs: 3_000, tickMs: 250, timeScale: 0.05 }),
+      );
+    });
+
+    it('throws on Redis errors', async () => {
+      redis.scan.mockRejectedValue(new Error('redis down'));
+      await expect(service.inspect()).rejects.toThrow('redis down');
+    });
+
+    it('throws when PTTL fails', async () => {
+      redis.pttl.mockRejectedValue(new Error('redis down'));
+      await expect(service.inspect()).rejects.toThrow('redis down');
     });
   });
 });

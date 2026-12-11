@@ -7,7 +7,10 @@ import {
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../infra/redis';
 import {
+  frequencyFromListenersKey,
+  LISTENERS_KEY_PATTERN,
   LISTENERS_KEY_PREFIX,
+  LISTENERS_SCAN_COUNT,
   listenersKey,
   normalizeFrequency,
   parseStoredFrequency,
@@ -95,8 +98,31 @@ export class RadioService {
   // counts of different frequencies may come from slightly different moments.
   // Single-instance premise is the same as the startup purge (one process owns
   // every listener set). Throws on Redis errors.
-  listListeners(): Promise<RadioListenersPayload[]> {
-    throw new Error('not implemented');
+  async listListeners(): Promise<RadioListenersPayload[]> {
+    // SCAN may report a key more than once: keep one entry per frequency.
+    const frequencies = new Map<string, number>();
+    let cursor = '0';
+    do {
+      const [next, keys] = await this.redis.scan(
+        cursor,
+        'MATCH',
+        LISTENERS_KEY_PATTERN,
+        'COUNT',
+        LISTENERS_SCAN_COUNT,
+      );
+      for (const key of keys) {
+        const frequency = frequencyFromListenersKey(key);
+        if (frequency !== null) frequencies.set(key, frequency);
+      }
+      cursor = next;
+    } while (cursor !== '0');
+
+    const entries = [...frequencies.entries()];
+    const counts = await Promise.all(entries.map(([key]) => this.redis.scard(key)));
+    return entries
+      .map(([, frequency], index) => toListenersPayload(frequency, counts[index]))
+      .filter((payload) => payload.count > 0)
+      .sort((a, b) => a.frequency - b.frequency);
   }
 }
 

@@ -1,9 +1,14 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../infra/redis';
-import { STORY_ONAIR_KEY_PATTERN, storyOnAirKey, storyQueueKey } from './story.domain';
+import {
+  STORY_ONAIR_KEY_PATTERN,
+  STORY_QUEUE_KEY_PATTERN,
+  storyOnAirKey,
+  storyQueueKey,
+} from './story.domain';
 
-// SCAN batch hint for startup recovery.
+// SCAN batch hint for startup recovery and the admin queue listing.
 const SCAN_COUNT = 500;
 
 // KEYS[1] in-flight list, KEYS[2] queue, ARGV[1] story id. Takes that one id
@@ -83,25 +88,30 @@ export class StoryQueueService {
 
   // Every in-flight list key (SCAN MATCH story:onair:* COUNT 500, all pages).
   // SCAN may return a key more than once, so the result is de-duplicated.
-  async scanInFlightKeys(): Promise<string[]> {
-    const keys = new Set<string>();
-    let cursor = '0';
-    do {
-      const [next, batch] = await this.redis.scan(
-        cursor,
-        'MATCH',
-        STORY_ONAIR_KEY_PATTERN,
-        'COUNT',
-        SCAN_COUNT,
-      );
-      for (const key of batch) keys.add(key);
-      cursor = next;
-    } while (cursor !== '0');
-    return [...keys];
+  scanInFlightKeys(): Promise<string[]> {
+    return this.scanKeys(STORY_ONAIR_KEY_PATTERN);
+  }
+
+  // Every queue list key (SCAN MATCH story:queue:* COUNT 500, all pages,
+  // de-duplicated). Read-only, for the admin snapshot.
+  scanQueueKeys(): Promise<string[]> {
+    return this.scanKeys(STORY_QUEUE_KEY_PATTERN);
   }
 
   // Current number of queued ids (LLEN; 0 for a missing key).
   queueLength(frequency: number): Promise<number> {
     return this.redis.llen(storyQueueKey(frequency));
+  }
+
+  // Walks SCAN MATCH pattern until the cursor is back at 0 (never KEYS).
+  private async scanKeys(pattern: string): Promise<string[]> {
+    const keys = new Set<string>();
+    let cursor = '0';
+    do {
+      const [next, batch] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT);
+      for (const key of batch) keys.add(key);
+      cursor = next;
+    } while (cursor !== '0');
+    return [...keys];
   }
 }

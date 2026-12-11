@@ -11,6 +11,7 @@ import {
   type ClaimResult,
   classifyOrphan,
   frequencyFromOnAirKey,
+  frequencyFromQueueKey,
   isDuplicateKeyError,
   ORPHAN_GRACE_MS,
   PENDING_RETRY_AFTER_MS,
@@ -195,8 +196,17 @@ export class StoryService {
   // StoryQueueService; keys frequencyFromQueueKey rejects are skipped, and
   // lists that empty out between SCAN and LLEN are left out. Not atomic across
   // frequencies. Throws on Redis errors.
-  listQueueLengths(): Promise<{ frequency: number; queueLength: number }[]> {
-    throw new Error('not implemented');
+  async listQueueLengths(): Promise<{ frequency: number; queueLength: number }[]> {
+    const frequencies = (await this.queue.scanQueueKeys())
+      .map((key) => frequencyFromQueueKey(key))
+      .filter((frequency): frequency is number => frequency !== null);
+    const lengths = await Promise.all(
+      frequencies.map((frequency) => this.queue.queueLength(frequency)),
+    );
+    return frequencies
+      .map((frequency, index) => ({ frequency, queueLength: lengths[index] }))
+      .filter((entry) => entry.queueLength > 0)
+      .sort((a, b) => a.frequency - b.frequency);
   }
 
   // Discard an id that can never air: warn, then take it out of the in-flight list.

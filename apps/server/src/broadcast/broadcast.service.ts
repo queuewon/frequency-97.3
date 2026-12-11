@@ -93,7 +93,11 @@ export class BroadcastService implements OnApplicationBootstrap, OnModuleDestroy
   // frequency ascending; [] when nothing is on air. In-memory and synchronous,
   // never throws. Single-instance: only this process's broadcasts.
   listCurrent(): BroadcastOnAirPayload[] {
-    throw new Error('not implemented');
+    const current: BroadcastOnAirPayload[] = [];
+    for (const state of this.states.values()) {
+      if (state.status === 'onAir') current.push(state.payload);
+    }
+    return current.sort((a, b) => a.frequency - b.frequency);
   }
 
   // Register a listener for onAir/onEnded on every frequency. Returns a

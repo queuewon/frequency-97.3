@@ -348,13 +348,32 @@ main이 깐 공통 토대 (2026-12-11):
 
 담당: `apps/server/src/admin/` 전체, 그리고 이번 단계에 한해 radio/story/broadcast/event에 위 읽기 전용 공개 메서드와 그 키 파싱 함수·테스트를 구현하는 것만. 기존 동작은 바꾸지 않고 기존 테스트는 그대로 통과해야 한다. `app.gateway.ts`, contracts, `apps/client`, 의존성은 수정하지 않는다.
 
-- [ ] 공개 메서드 4개 구현과 테스트: Redis mock, SCAN 커서가 여러 번 도는 경우, 왕복 검증으로 이상한 키 무시, PTTL -2/-1 처리, 정렬
-- [ ] `admin.domain` 순수 함수와 테스트: 주파수 합치기(청취자만/대기열만/송출만/이상 현상만 있는 주파수), totals, remainingMs가 0 아래로 안 감, historyLimit 자르기, 토큰 disabled/invalid/ok, 길이 다른 토큰
-- [ ] `AdminService`: Redis 쪽은 Promise.all, `listRecent`는 1500ms 타임아웃 → TIMEOUT, Mongo 에러 → MONGO_UNAVAILABLE, Redis 쪽 실패는 throw
-- [ ] 가드와 컨트롤러: 404/401/200/503, 응답에 토큰이나 다른 env가 새지 않음
-- [ ] Nest 테스트 앱으로 라우트까지 확인(supertest 대신 `app.getHttpServer()`/`listen(0)` + Node fetch)
+- [x] 공개 메서드 4개 구현과 테스트: Redis mock, SCAN 커서가 여러 번 도는 경우, 왕복 검증으로 이상한 키 무시, PTTL -2/-1 처리, 정렬
+  - SCAN은 모두 `MATCH <패턴> COUNT 500`으로 커서가 `'0'`이 될 때까지 돌고, 같은 키가 두 번 나와도 한 번만 센다. `KEYS`는 쓰지 않는다.
+  - 키 파싱(`frequencyFromListenersKey`, `frequencyFromQueueKey`, `frequencyFromActiveKey`, `parseCooldownKey`)은 키 함수로 다시 만들어 같은 키일 때만 인정한다. `97.30`, `97`, 다른 접두사는 버린다. `parseCooldownKey`는 접두사 뒤 첫 `:`에서 나누므로 `cursed-104.4`처럼 점이 있는 ruleId도 된다.
+  - `listListeners`: SCARD 0(SCAN과 SCARD 사이에 비워진 Set)은 뺀다. `listQueueLengths`: SCAN은 `StoryQueueService.scanQueueKeys`(기존 `scanInFlightKeys`와 같은 SCAN 헬퍼 공유), LLEN 0은 뺀다. 둘 다 주파수 오름차순.
+  - `listCurrent`: 메모리의 `onAir` 상태만(claiming/completing/retrying은 제외), 주파수 오름차순. `getCurrent`와 같은 객체.
+  - `inspect`: active는 GET 값이 없으면(그 사이 만료) 조용히, JSON이 깨졌거나 `AnomalyPayload` 모양이 아니거나 `startedAt`을 읽을 수 없으면 경고 후 뺀다. `remainingMs = startedAt + durationMs - this.now()`, 0 아래로 안 감. cooldown은 PTTL -2면 조용히 빼고 -1이면 경고 후 뺀다. 정렬은 remainingMs 오름차순(같으면 주파수, ruleId). rumor PTTL이 -2면 `null`, -1이면 경고하고 `null`. alone은 tracked에서 count가 정확히 1인 것만, 주파수 오름차순. `ghostAloneThresholdMs`는 ghost-listener 규칙의 `aloneForMs × timeScale`(matchRules와 같이 반올림 없음).
+  - 테스트: 서버 313개 → 375개(이 단계), 기존 테스트 그대로 통과.
+- [x] `admin.domain` 순수 함수와 테스트: 주파수 합치기(청취자만/대기열만/송출만/이상 현상만 있는 주파수), totals, remainingMs가 0 아래로 안 감, historyLimit 자르기, 토큰 disabled/invalid/ok, 길이 다른 토큰
+  - 행은 `formatFrequency` 키로 합치고 `frequency`는 그 문자열을 숫자로 되돌린 값이다. 청취자 0, 대기열 0인 항목은 행을 만들지 않는다. totals는 합친 행에서 계산한다.
+  - `clampHistoryLimit`: 문자열·숫자만 받는다. 정수가 아니거나 0 이하이거나 쿼리가 반복돼 배열이면 기본값 20, 100 초과는 100.
+  - `isTokenValid`: UTF-8 바이트 길이를 먼저 비교한 뒤 `timingSafeEqual`.
+- [x] `AdminService`: Redis 쪽은 Promise.all, `listRecent`는 1500ms 타임아웃 → TIMEOUT, Mongo 에러 → MONGO_UNAVAILABLE, Redis 쪽 실패는 throw
+  - 이력 읽기는 Redis 읽기와 동시에 시작한다. 결과를 `then(ok, err)`로 바꿔 두므로 타임아웃 뒤에 온 거부나 Redis 실패로 버려진 이력 읽기도 unhandled rejection이 되지 않는다. 타이머는 끝나면 clear한다. 경고 로그는 타임아웃 또는 에러 한 줄(에러 메시지의 첫 줄만).
+  - `generatedAt`과 onAir `remainingMs`는 `AdminOptions.now`(기본 실제 시계), active anomaly의 `remainingMs`는 `EventService`의 시계로 계산한다. 운영에서는 둘 다 실제 시계다.
+- [x] 가드와 컨트롤러: 404/401/200/503, 응답에 토큰이나 다른 env가 새지 않음
+  - 가드는 기대 토큰을 생성 시 한 번 읽는다(`AdminOptions.token`이 있으면 그 값, `''`도 그대로 → 404). 헤더가 배열(반복)이면 invalid.
+  - 응답 본문은 Nest 기본값만: 401 `{ statusCode: 401, message: 'Unauthorized' }`, 404 `{ statusCode: 404, message: 'Not Found' }`, 503 `{ statusCode: 503, message: 'Service Unavailable' }`. 에러 메시지와 토큰은 본문에 넣지 않고, 503 원인은 서버 로그 경고 한 줄로만 남긴다.
+- [x] Nest 테스트 앱으로 라우트까지 확인(supertest 대신 `app.getHttpServer()`/`listen(0)` + Node fetch)
+  - `admin.controller.spec.ts`: 실제 `AdminService` + mock 모듈 서비스로 `127.0.0.1:0`에 띄워 404/401/200/503, 응답 JSON 키가 계약 타입과 같은지, historyLimit 자르기, Mongo 실패 시 200 + history 실패를 확인한다. 서버 테스트 436개.
+- 실제 Redis/Mongo 확인은 병합 후 따로 한다.
 
 요청:
+
+- (contracts) `ADMIN_HISTORY_LIMIT_*` 주석은 "범위 밖 값은 [1, MAX]로 자른다"인데, 확정 설계와 `admin.domain` 주석·구현은 "0 이하·정수 아님 → 기본값 20, MAX 초과 → MAX"다. 계약은 바꾸지 않았다. 주석을 구현에 맞춰 주세요.
+- (infra, 9단계 후보) Redis가 꺼져 있으면 ioredis가 명령을 재시도하는 동안(PLAN radio 기록상 약 1분) `inspect` 등이 끝나지 않아 503이 늦게 나온다. 관리자 페이지는 응답이 와야 다음 요청을 예약하므로 그동안 갱신이 멈춘 것처럼 보인다. 필요하면 admin의 Redis 읽기에도 이력처럼 타임아웃을 두거나 Redis 클라이언트에 `commandTimeout`을 검토한다.
+- (event) `event:rumor:cooldown`의 PTTL이 -1(만료 없음)이면 실제로는 rumor를 보낼 수 없는데 계약상 `null`(보낼 수 있음)로 나간다. 경고 로그로만 알린다. 생길 수 없는 상태라 계약은 그대로 두었다.
 
 ### admin-ui (관리자 페이지)
 

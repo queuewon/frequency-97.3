@@ -129,11 +129,7 @@ export const STORY_ONAIR_KEY_PATTERN = 'story:onair:*';
 // that storyOnAirKey would build (e.g. 'story:onair:97.30' or a foreign key).
 // The round trip guarantees that keys rebuilt from the result are the same key.
 export function frequencyFromOnAirKey(key: string): number | null {
-  const prefix = 'story:onair:';
-  if (!key.startsWith(prefix)) return null;
-  const frequency = Number(key.slice(prefix.length));
-  if (!Number.isFinite(frequency)) return null;
-  return storyOnAirKey(frequency) === key ? frequency : null;
+  return frequencyFromKey(key, 'story:onair:', storyOnAirKey);
 }
 
 // SCAN MATCH pattern for every queue list (admin snapshot).
@@ -143,8 +139,20 @@ export const STORY_QUEUE_KEY_PATTERN = 'story:queue:*';
 // that storyQueueKey would build. Same round-trip check as
 // frequencyFromOnAirKey.
 export function frequencyFromQueueKey(key: string): number | null {
-  void key;
-  throw new Error('not implemented');
+  return frequencyFromKey(key, 'story:queue:', storyQueueKey);
+}
+
+// Shared by the two parsers above: the number after prefix, accepted only when
+// build(frequency) gives back exactly key.
+function frequencyFromKey(
+  key: string,
+  prefix: string,
+  build: (frequency: number) => string,
+): number | null {
+  if (!key.startsWith(prefix)) return null;
+  const frequency = Number(key.slice(prefix.length));
+  if (!Number.isFinite(frequency)) return null;
+  return build(frequency) === key ? frequency : null;
 }
 
 // A queued id without a Mongo document whose ObjectId is younger than this is
