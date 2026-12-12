@@ -434,6 +434,57 @@ main이 깐 공통 토대 (2026-12-11):
 - tune 때 최근 접수 목록·`queueLength` 계약(6단계 요청, 8단계에서 미룸).
 - itest 하네스: 서버 기동 직후 첫 연결 실패(32번)를 줄이려면 `startServer`가 포트 응답(예: `/api/admin/snapshot` 또는 socket 연결)을 확인한 뒤 반환하게 한다. 8번 `OBS_MS` 기본값 75000도 7단계 후보 그대로.
 
+## 10단계 Docker·마무리
+
+목표: `docker compose up` 한 번으로 server·redis·mongo를 띄우고, 기동 때 Mongo가 없어도 서버가 나중에 스스로 붙게 한다. 그다음 리포를 처음 보는 사람을 위해 정리한다. 설계 이유는 `.handoff/10-notes.md`.
+
+이번 단계에 한해 reconnect는 `src/infra/`와 `scripts/itest`를, docker는 루트 설정 파일(`docker-compose.yml`, `package.json` scripts, `.dockerignore`)과 `.claude/CLAUDE.md` 명령 표를 수정할 수 있다.
+
+### 공유 약속
+
+- `GET /api/health`, 인증 없음. 응답 JSON `{ "status": "ok" | "degraded", "redis": "up" | "down", "mongo": "up" | "down" }`. 둘 다 up이면 200 + status ok, 하나라도 down이면 503 + status degraded. 각 확인의 상한은 1.5초(둘을 동시에 확인하므로 응답은 2초 안). 본문에 에러 메시지·연결 문자열을 넣지 않는다.
+- compose 서비스 이름은 `redis`, `mongo`, `server`. redis·mongo 이름은 itest·loadtest가 `docker compose stop/start`로 쓰므로 바꾸지 않는다.
+- compose 안의 서버 연결 주소: `REDIS_URL=redis://redis:6379`, `MONGO_URI=mongodb://mongo:27017/frequency`.
+- 컨테이너 서버와 `pnpm dev` 서버를 동시에 띄우지 않는다(포트 3000 충돌, 같은 Redis db0의 `radio:*`를 기동 정리가 서로 지움).
+
+### reconnect (서버)
+
+- [ ] MongoModule: 첫 연결이 실패하면 같은 Connection에 `openUri`를 백오프(1s, 2s, 4s, 최대 5s, 무한)로 다시 시도. 같은 Connection이라 forFeature 모델이 그대로 산다.
+- [ ] 로그: 첫 실패 warn 한 줄("retrying"), 이어지는 재시도 실패는 생략, 성공 log 한 줄(시도 횟수). 실행 중 재연결(드라이버 몫)은 바꾸지 않는다.
+- [ ] `bufferTimeoutMS` = `serverSelectionTimeoutMS`(같은 env, 기본 3000): 기다리는 동안의 연산도 클라이언트 ack 5초 전에 실패.
+- [ ] 종료 시 예약된 재시도 타이머 해제, 진행 중 시도 abort(기존 beforeApplicationShutdown과 맞춤).
+- [ ] `src/health` 모듈: `GET /api/health` (공유 약속대로).
+- [ ] itest 42(기동 때 Mongo 꺼짐 → 나중에 켬), 43(`/api/health`).
+- [ ] 단위 테스트, typecheck/lint/test 통과.
+
+### docker
+
+- [ ] `apps/server/Dockerfile`: 멀티 스테이지(install → contracts·server build → `pnpm deploy --prod` → slim runtime), 빌드 컨텍스트는 리포 루트, `USER node`, `NODE_ENV=production`, exec 형식 CMD.
+- [ ] `.dockerignore`: node_modules, dist, .git, .env*(.env.example 포함 전부), .handoff, .claude, apps/client, apps/loadtest, scripts, coverage, 로그.
+- [ ] `docker-compose.yml`에 server: build, ports 3000:3000, 환경변수(공유 약속 + `ADMIN_TOKEN=${ADMIN_TOKEN:-}`), depends_on redis·mongo service_healthy, healthcheck(node fetch `/api/health`), restart unless-stopped.
+- [ ] 루트 scripts: `infra:up` = `docker compose up -d redis mongo`, `stack:up` = `docker compose up -d --build`, `stack:down`, `stack:logs`.
+- [ ] `.claude/CLAUDE.md` 명령 표 갱신(infra:up과 stack:up의 차이, 동시 실행 금지).
+- [ ] 이미지 빌드 성공, 크기 기록.
+
+### quiet-logs
+
+- [ ] broadcast: claim/completeAir 실패를 한 줄로(스택·TopologyDescription 제외), 연속 실패는 첫 번째만 error, 복구 시 한 줄.
+- [ ] event: tick 판정 실패 warn을 tick 단위 한 줄("n개 주파수 판정 실패: 첫 오류")로, 연속 실패 tick은 생략, 복구 한 줄.
+- [ ] 주석: `radio.cleanup.ts` `PURGE_TIMEOUT_MS` 주석, `infra/redis/redis.module.ts`의 테스트 파일 이름.
+- [ ] 단위 테스트, typecheck/lint/test 통과.
+
+### 통합 확인 / compose 확인
+
+- [ ] 42, 43, 44(회귀 1~41)
+- [ ] D1 compose 기동, D2 브라우저, D3 순서 깨고 띄우기, D4 서버 재시작, D5 이미지 점검, D6 볼륨 유지
+
+### 마무리
+
+- [ ] README.md
+- [ ] GitHub Actions CI
+- [ ] ws-load-test 스킬 리포 반영
+- [ ] 9단계 '후속(10단계 후보)' 중 이번에 한 것 체크, 미룬 것(tune 경로 Redis 병렬화, retryStrategy 상한)은 이유와 함께 '후속(다음)'으로
+
 ## 9단계 장애·부하
 
 목표: "죽였다 살려도 버티는가, 많이 붙어도 버티는가"를 숫자(실패 응답 시간, 복구 시간, 유실·중복 수, p95)로 확인한다. 순서는 토대 고치기(빨리 실패, 기동 대기, tune 상태 동기화) → 장애 시나리오 → 부하 테스트. 설계 이유는 `.handoff/09-notes.md`.
@@ -557,11 +608,11 @@ main이 깐 공통 토대 (2026-12-11):
 
 ### 후속(10단계 후보)
 
-- 로그 양: broadcast `claim`/`completeAir` 실패를 한 줄로(스택·TopologyDescription 제외), 연속 실패는 첫 번째만 error, 복구 한 줄. event tick 실패 warn을 tick 단위로 묶기. (resilience 요청 1·2, C1·40번에서 확인)
-- 기동 때 Mongo가 꺼져 있으면 Mongo가 살아나도 복구되지 않음(mongoose 첫 연결 실패 후 재시도 없음, 연산은 bufferTimeoutMS 10초). serverSelectionTimeoutMS 3초로 여유가 줄었으므로 `pnpm infra:up` 직후 `pnpm dev`에서 생길 수 있다. 첫 연결 재시도 또는 bufferTimeoutMS 조정. (resilience 요청 4)
-- `radio.cleanup.ts`의 `PURGE_TIMEOUT_MS` 주석 갱신, `infra/redis/redis.module.ts` 주석의 테스트 파일 이름(`redis.options.spec.ts`) 고치기.
-- tune 경로의 Redis 왕복이 순차 4~5회다. Redis가 EVAL 직후 멈추는 경우 최악 약 10초로 5초 ack를 넘는다. anomaly GET과 snapshot MULTI를 병렬로 읽고 emit만 순서대로 하거나, tune 알림 단계 전체에 시간 상한을 둔다.
-- C1 복구 시간(4.9초)을 줄일지: ioredis retryStrategy 상한 조정 검토.
+- 로그 양: broadcast `claim`/`completeAir` 실패를 한 줄로(스택·TopologyDescription 제외), 연속 실패는 첫 번째만 error, 복구 한 줄. event tick 실패 warn을 tick 단위로 묶기. (resilience 요청 1·2, C1·40번에서 확인) → 10단계 quiet-logs
+- 기동 때 Mongo가 꺼져 있으면 Mongo가 살아나도 복구되지 않음(mongoose 첫 연결 실패 후 재시도 없음, 연산은 bufferTimeoutMS 10초). serverSelectionTimeoutMS 3초로 여유가 줄었으므로 `pnpm infra:up` 직후 `pnpm dev`에서 생길 수 있다. 첫 연결 재시도 또는 bufferTimeoutMS 조정. (resilience 요청 4) → 10단계 reconnect
+- `radio.cleanup.ts`의 `PURGE_TIMEOUT_MS` 주석 갱신, `infra/redis/redis.module.ts` 주석의 테스트 파일 이름(`redis.options.spec.ts`) 고치기. → 10단계 quiet-logs
+- tune 경로의 Redis 왕복이 순차 4~5회다. Redis가 EVAL 직후 멈추는 경우 최악 약 10초로 5초 ack를 넘는다. anomaly GET과 snapshot MULTI를 병렬로 읽고 emit만 순서대로 하거나, tune 알림 단계 전체에 시간 상한을 둔다. → 10단계에서 미룸(다시 부하 측정이 필요한 성능 작업), 마무리에서 '후속(다음)'으로
+- C1 복구 시간(4.9초)을 줄일지: ioredis retryStrategy 상한 조정 검토. → 10단계에서 미룸, 마무리에서 '후속(다음)'으로
 
 ### 부하 테스트 결과
 
